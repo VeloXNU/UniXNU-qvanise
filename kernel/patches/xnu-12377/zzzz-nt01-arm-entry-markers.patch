@@ -1,0 +1,98 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -230,6 +230,8 @@
+ static void
+ arm_slide_rebase_and_sign_image(void)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(34, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	kernel_mach_header_t *k_mh, *kc_mh = NULL;
+ 	kernel_segment_command_t *seg;
+ 	uintptr_t slide;
+@@ -263,8 +265,10 @@
+ 		 */
+ 		const void *collection_base_pointers[KCNumKinds] = {[0] = kc_mh, };
+ 		kernel_collection_slide((struct mach_header_64 *)kc_mh, collection_base_pointers);
++	nt01_early_marker(36, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 		PE_set_kc_header(KCKindPrimary, kc_mh, slide);
++	nt01_early_marker(37, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 		/*
+ 		 * iBoot doesn't slide load command vmaddrs in an MH_FILESET kernel
+@@ -302,6 +306,7 @@
+ 	 * Initialize slide global here to avoid duplicating this logic in
+ 	 * arm_vm_init()
+ 	 */
++	nt01_early_marker(35, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	vm_kernel_slide = slide;
+ }
+ 
+@@ -364,14 +369,18 @@
+ 	set_tcr(TCR_EL1_KVA_ENTRY);
+ 	flush_core_tlb();
+ #endif /* T0SZ_USER != T0SZ_BOOT */
++	nt01_early_marker(30, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 	arm_slide_rebase_and_sign_image();
++	nt01_early_marker(31, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 	arm_static_if_init(args);
++	nt01_early_marker(32, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
+ 	const_boot_args = *args;
+ 	BootArgs = args = &const_boot_args;
++	nt01_early_marker(33, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ #if APPLEVIRTUALPLATFORM
+ 	reset_vector_vaddr = (vm_offset_t) &LowResetVectorBase;
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -445,7 +445,7 @@
+ PE_init_platform(boolean_t vm_initialized, void *args)
+ {
+ 	extern void nt01_early_marker(unsigned int, unsigned long);
+-	nt01_early_marker(20, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(40, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	DTEntry         entry;
+ 	unsigned int    size;
+ 	void * const    *prop;
+@@ -476,17 +476,17 @@
+ 		 * so the console can be found and the right I/O space
+ 		 * can be used..
+ 		 */
+-	nt01_early_marker(21, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
+-	nt01_early_marker(22, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-	nt01_early_marker(23, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(41, (unsigned long)(uintptr_t)__builtin_return_address(0));
++		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
++	nt01_early_marker(42, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(43, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 		pe_identify_machine(boot_args_ptr);
+-	nt01_early_marker(24, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(44, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	} else {
+ 		pe_arm_init_interrupts(args);
+ 	}
+ 
+-	nt01_early_marker(25, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(45, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	if (!vm_initialized) {
+ 		if (kSuccess == (SecureDTFindEntry("name", "device-tree", &entry))) {
+ 			pe_init_fill_buffer_from_property(entry, "target-type", gTargetTypeBuffer, sizeof(gTargetTypeBuffer));
+@@ -555,10 +555,10 @@
+ 			}
+ 		}
+ #endif /* not XNU_TARGET_OS_XR */
+-	nt01_early_marker(26, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-	nt01_early_marker(27, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(46, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(47, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 		pe_init_debug();
+-	nt01_early_marker(28, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(48, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	}
+ }
+ 

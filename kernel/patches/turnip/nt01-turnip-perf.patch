@@ -1,0 +1,639 @@
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -12,6 +12,9 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#include <dlfcn.h>
++#include <sys/sysctl.h>
++#include <os/log.h>
+ 
+ #include <IOKit/IOKitLib.h>
+ #include <dispatch/dispatch.h>
+@@ -80,7 +83,7 @@
+    uint64_t handle, iova, size, stamp, freed_s;   /* freed_s: monotonic seconds when it entered the cache */
+    void *mapping;
+    uint32_t token;
+-   bool read_only;
++   bool read_only, high_va;
+ };
+ struct darwin_bo_cache_stats {
+    uint64_t lookups, hits, inserts, evictions, flushes, bytes_peak;
+@@ -676,8 +679,9 @@
+       retire->cache = cache;
+       retire->cache_capacity = capacity;
+    }
++   const bool is_high = bo->iova >= dev->physical_device->va_start + dev->physical_device->va_size / 2;
+    retire->cache[retire->cache_count++] = {bo->handle, bo->iova, bo->size, ++retire->cache_stamp,
+-                                           (uint64_t)(os_time_get_nano() / 1000000000), bo->mapping, bo->token, bo->read_only};
++                                           (uint64_t)(os_time_get_nano() / 1000000000), bo->mapping, bo->token, bo->read_only, is_high};
+    retire->cache_bytes += bo->size;
+    if (retire->cache_bytes > retire->cache_stats.bytes_peak)
+       retire->cache_stats.bytes_peak = retire->cache_bytes;
+@@ -687,14 +691,14 @@
+ 
+ /* The most recently cached BO of a class (its pages are the warmest). A BO the caller needs zeroed must have a CPU view to zero it by. */
+ static bool
+-darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_only, bool need_mapping, struct darwin_cached_bo *out)
++darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_only, bool high_va, bool need_mapping, struct darwin_cached_bo *out)
+ {
+    ++retire->cache_stats.lookups;
+    int best = -1;
+    for (unsigned i = 0; i < retire->cache_count; ++i) {
+       const struct darwin_cached_bo *e = &retire->cache[i];
+       /* The class asked for, or a BO up to a quarter larger (the smallest such, then the most recent). */
+-      if (e->size >= size && e->size - size <= size / 4 && e->read_only == read_only && (!need_mapping || e->mapping) &&
++      if (e->size >= size && e->size - size <= size / 4 && e->read_only == read_only && e->high_va == high_va && (!need_mapping || e->mapping) &&
+           (best < 0 || e->size < retire->cache[best].size ||
+            (e->size == retire->cache[best].size && e->stamp > retire->cache[best].stamp)))
+          best = (int)i;
+@@ -740,8 +744,16 @@
+       return;
+    retire->cache_cleaned_s = now;
+    for (unsigned i = retire->cache_count; i-- > 0;)
+-      if (now - retire->cache[i].freed_s > 1)
++      if (now - retire->cache[i].freed_s > 15)
+          darwin_cache_evict(dev, retire, i);
++   while (retire->cache_bytes > (384ULL << 20) && retire->cache_count > 0) {
++      unsigned oldest = 0;
++      for (unsigned i = 1; i < retire->cache_count; ++i)
++         if (retire->cache[i].stamp < retire->cache[oldest].stamp)
++            oldest = i;
++      if (darwin_cache_evict(dev, retire, oldest) != VK_SUCCESS)
++         break;
++   }
+ }
+ 
+ /* The process's memory-pressure source, made once: libdispatch delivers the kernel's memorystatus levels to it. */
+@@ -751,7 +763,7 @@
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, [] {
+       dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+-                                                        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
++                                                        DISPATCH_MEMORYPRESSURE_CRITICAL,
+                                                         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+       if (!source)
+          return;
+@@ -867,8 +879,9 @@
+    /* TU_DARWIN_BO_CACHE=0 turns the cache off (the host checks of the release paths need every free to reach the kernel). */
+    static const bool cache_enabled = debug_get_bool_option("TU_DARWIN_BO_CACHE", true);
+    /* A lazy BO lies at its sparse VMA's range (darwin_sparse_vma_init) and goes back with that range, never to the cache. */
+-   const bool cacheable = cache_enabled && !(flags & TU_BO_ALLOC_REPLAYABLE) && !lazy_vma;
++   const bool cacheable = cache_enabled && !client_iova && !lazy_vma;
+    const bool read_only = !!(flags & TU_BO_ALLOC_GPU_READ_ONLY);
++   const bool high_va = !!(flags & TU_BO_ALLOC_REPLAYABLE);
+    uint64_t alloc_size = cacheable ? darwin_size_class(size) : size;
+ 
+    uint64_t iova = 0, handle = 0;
+@@ -889,12 +902,12 @@
+       pthread_mutex_lock(&retire->lock);
+       VkResult swept = retire->failure;
+       reused = swept == VK_SUCCESS &&
+-               darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
++               darwin_cache_get(retire, alloc_size, read_only, high_va, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
+       if (swept == VK_SUCCESS && !reused && retire->count) {
+          swept = darwin_reap_locked(dev, retire);
+          if (swept == VK_SUCCESS) {
+             darwin_cache_trim(dev, retire);
+-            reused = darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
++            reused = darwin_cache_get(retire, alloc_size, read_only, high_va, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
+          }
+       }
+       pthread_mutex_unlock(&retire->lock);
+@@ -2161,6 +2174,8 @@
+     * chip id (0x43050a01) alone. */
+    if (info->chip_id == 0x43050a01)
+       device->dev_id.gpu_id = 740;
++   else if (info->chip_id == 0x43051401)
++      device->dev_id.gpu_id = 750;
+    device->gmem_size = debug_get_num_option("TU_GMEM", info->gmem_bytes);
+    device->gmem_base = info->gmem_base;
+    device->uche_trap_base = info->uche_trap_base;
+@@ -2173,7 +2188,7 @@
+     * 32-112 MiB image allocations whenever the render server held more of them than before, wired page by page (up to 309 ms in
+     * untagged-7718d8c9). A pass that cannot render in GMEM still backs its attachment in full at the pass
+     * (tu_allocate_transient_attachments). */
+-   device->has_lazy_bos = true;
++   device->has_lazy_bos = (tu_sheng_render_mode() != 's' && tu_sheng_render_mode() != 'd');
+    device->has_sparse = false;
+    device->has_sparse_prr = false;
+    device->has_raytracing = false;
+@@ -2237,3 +2252,41 @@
+    list_addtail(&device->vk.link, &instance->vk.physical_devices.list);
+    return VK_SUCCESS;
+ }
++
++extern "C" bool nt01_boot_arg_set(const char *arg);
++extern "C" bool
++nt01_boot_arg_set(const char *arg)
++{
++   char args[1100] = {};
++   size_t size = sizeof(args) - 1;
++   if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) != 0)
++      return false;
++   const size_t n = strlen(arg);
++   for (const char *p = args; (p = strstr(p, arg)); p += n) {
++      if ((p == args || p[-1] == ' ') && (!p[n] || p[n] == ' '))
++         return true;
++   }
++   return false;
++}
++
++__attribute__((constructor)) static void
++nt01_triple_buffer_from_boot_args(void)
++{
++   const char *prog = getprogname();
++   if (!prog || (strcmp(prog, "backboardd") && strcmp(prog, "WindowServer")))
++      return;
++   if (!nt01_boot_arg_set("ca-triple-buffer=1"))
++      return;
++   auto setOption = reinterpret_cast<void (*)(unsigned, bool)>(dlsym(RTLD_DEFAULT, "CASetDebugOption"));
++   auto optionName = reinterpret_cast<const char *(*)(unsigned)>(dlsym(RTLD_DEFAULT, "CAGetDebugOptionEnvVariableName"));
++   unsigned index = ~0u;
++   for (unsigned i = 0; optionName && i < 1024; ++i) {
++      const char *name = optionName(i);
++      if (!name) break;
++      if (!strcmp(name, "CA_FORCE_TRIPLE_BUFFERED_LATENCY")) { index = i; break; }
++   }
++   const bool set = setOption && index != ~0u;
++   if (set) setOption(index, true);
++   os_log(OS_LOG_DEFAULT, "TurnipNT01: CA_FORCE_TRIPLE_BUFFERED_LATENCY %{public}s (idx=%u prog=%{public}s)",
++          set ? "set" : "not found", index, prog);
++}
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1393,6 +1393,137 @@
+    tu_thread_render_mode = mode;
+ }
+ 
++#include <os/lock.h>
++#include <os/log.h>
++static thread_local uintptr_t tu_nt01_last_begun_cmd;
++static os_unfair_lock tu_nt01_discard_lock = OS_UNFAIR_LOCK_INIT;
++static struct { uintptr_t cmd; uint32_t flags; } tu_nt01_cmd_discard[64];
++static std::atomic<uint64_t> tu_nt01_discard_hits{0};
++
++extern "C" __attribute__((visibility("default"))) uintptr_t tu_nt01_take_last_begun_cmd(void);
++extern "C" __attribute__((visibility("default"))) uintptr_t
++tu_nt01_take_last_begun_cmd(void)
++{
++   uintptr_t c = tu_nt01_last_begun_cmd;
++   tu_nt01_last_begun_cmd = 0;
++   return c;
++}
++
++extern "C" __attribute__((visibility("default"))) void tu_nt01_arm_cmd_store_discard(uintptr_t cmd_key, uint32_t flags);
++extern "C" __attribute__((visibility("default"))) void
++tu_nt01_arm_cmd_store_discard(uintptr_t cmd_key, uint32_t flags)
++{
++   if (!cmd_key)
++      return;
++   os_unfair_lock_lock(&tu_nt01_discard_lock);
++   int free_idx = -1;
++   for (int i = 0; i < 64; i++) {
++      if (tu_nt01_cmd_discard[i].cmd == cmd_key) {
++         if (flags) {
++            tu_nt01_cmd_discard[i].flags = flags;
++         } else {
++            tu_nt01_cmd_discard[i].cmd = 0;
++            tu_nt01_cmd_discard[i].flags = 0;
++         }
++         os_unfair_lock_unlock(&tu_nt01_discard_lock);
++         return;
++      }
++      if (free_idx < 0 && tu_nt01_cmd_discard[i].cmd == 0)
++         free_idx = i;
++   }
++   if (flags && free_idx >= 0) {
++      tu_nt01_cmd_discard[free_idx].cmd = cmd_key;
++      tu_nt01_cmd_discard[free_idx].flags = flags;
++   }
++   os_unfair_lock_unlock(&tu_nt01_discard_lock);
++}
++
++static uint32_t
++tu_nt01_take_cmd_store_discard(uintptr_t cmd_key)
++{
++   uint32_t flags = 0;
++   os_unfair_lock_lock(&tu_nt01_discard_lock);
++   for (int i = 0; i < 64; i++) {
++      if (tu_nt01_cmd_discard[i].cmd == cmd_key) {
++         flags = tu_nt01_cmd_discard[i].flags;
++         tu_nt01_cmd_discard[i].cmd = 0;
++         tu_nt01_cmd_discard[i].flags = 0;
++         break;
++      }
++   }
++   os_unfair_lock_unlock(&tu_nt01_discard_lock);
++   return flags;
++}
++
++static void
++tu_nt01_note_begin_rendering(uintptr_t cmd_key)
++{
++   tu_nt01_last_begun_cmd = cmd_key;
++   (void)tu_nt01_take_cmd_store_discard(cmd_key);
++}
++
++static void
++tu_nt01_apply_final_store_discard(VkCommandBuffer commandBuffer, struct tu_cmd_buffer *cmd)
++{
++   const uint32_t flags = tu_nt01_take_cmd_store_discard((uintptr_t)commandBuffer);
++   if (!flags || cmd->state.pass != &cmd->dynamic_pass || cmd->dynamic_pass.subpass_count != 1)
++      return;
++   struct tu_render_pass *pass = &cmd->dynamic_pass;
++   const struct tu_subpass *subpass = &cmd->dynamic_subpasses[0];
++   bool changed = false;
++   for (uint32_t i = 0; i < subpass->color_count && i < 8; i++) {
++      uint32_t a = subpass->color_attachments[i].attachment;
++      if (a >= pass->user_attachment_count)
++         continue;
++      struct tu_render_pass_attachment *att = &pass->attachments[a];
++      const bool dc = (flags & (1u << i)) != 0;
++      const bool mr = (flags & (1u << (8 + i))) != 0 && att->will_be_resolved;
++      if ((dc || mr) && att->store) {
++         att->store = false;
++         att->cond_store_allowed = (att->store || att->store_stencil) && !att->clear_mask;
++         changed = true;
++      }
++   }
++   uint32_t dsa = subpass->depth_stencil_attachment.attachment;
++   if (dsa < pass->user_attachment_count) {
++      struct tu_render_pass_attachment *att = &pass->attachments[dsa];
++      const bool d_dis = ((flags & (1u << 16)) != 0) || (((flags & (1u << 17)) != 0) && att->will_be_resolved);
++      const bool s_dis = ((flags & (1u << 18)) != 0) || (((flags & (1u << 19)) != 0) && att->will_be_resolved);
++      const bool d_keep = ((flags & (1u << 20)) != 0) || (((flags & (1u << 17)) != 0) && !att->will_be_resolved);
++      const bool s_keep = ((flags & (1u << 21)) != 0) || (((flags & (1u << 19)) != 0) && !att->will_be_resolved);
++      const bool old_s = att->store, old_ss = att->store_stencil;
++      if (att->format == VK_FORMAT_S8_UINT) {
++         if (s_dis)
++            att->store = false;
++      } else if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
++         if (d_dis)
++            att->store = false;
++         if (s_dis)
++            att->store_stencil = false;
++      } else if (att->format == VK_FORMAT_D24_UNORM_S8_UINT) {
++         if ((d_dis || s_dis) && !d_keep && !s_keep)
++            att->store = false;
++      } else if (!vk_format_has_stencil(att->format)) {
++         if (d_dis)
++            att->store = false;
++      }
++      if (att->store != old_s || att->store_stencil != old_ss) {
++         att->cond_store_allowed = (att->store || att->store_stencil) && !att->clear_mask;
++         changed = true;
++      }
++   }
++   if (changed) {
++      bool any_cond = false;
++      for (uint32_t i = 0; i < pass->attachment_count; i++)
++         any_cond |= pass->attachments[i].cond_load_allowed | pass->attachments[i].cond_store_allowed;
++      pass->has_cond_load_store = any_cond;
++      uint64_t n = ++tu_nt01_discard_hits;
++      if (n == 1 || n == 200 || n == 2000)
++         os_log(OS_LOG_DEFAULT, "TurnipNT01: final_store_discard hits=%llu last_flags=0x%x", (unsigned long long)n, flags);
++   }
++}
++
++
+ static bool
+ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
+                      tu_autotune::rp_ctx_t *rp_ctx,
+@@ -1402,7 +1533,7 @@
+     * read every transient attachment in DRAM (a 3048x2032 pass with RGBA16F and R32F transients took 9-12 ms of GPU time) and
+     * backed it for good. */
+    const char sheng_mode = tu_thread_render_mode ? tu_thread_render_mode : tu_sheng_render_mode();
+-   const bool forced_sysmem = sheng_mode == 'g' ? false : sheng_mode == 's' ? true : TU_DEBUG(SYSMEM);
++   const bool forced_sysmem = sheng_mode == 'g' ? false : (sheng_mode == 's' || sheng_mode == 't' || sheng_mode == 'm' || sheng_mode == 'd' || sheng_mode == 'h') ? true : TU_DEBUG(SYSMEM);
+ 
+    /* can't fit attachments into gmem */
+    if (!cmd->state.tiling->possible) {
+@@ -1472,7 +1603,15 @@
+     * which does not weigh the memory: a 3048x2032 RGBA16F attachment is 48 MiB. */
+    /* tum=s (tu_sheng_render_mode) renders even those passes in system memory, backing their transient attachments at the
+     * pass: the colour reference for the GMEM swap trace. */
+-   const bool strict_sysmem = sheng_mode == 's';
++   const uint64_t rp_area = (uint64_t)cmd->state.render_areas[0].extent.width * cmd->state.render_areas[0].extent.height;
++   if (sheng_mode == 'd') {
++      if ((rp_area >= 1500000ULL && cmd->state.rp.drawcall_count > 6) ||
++          (cmd->state.subpass && cmd->state.subpass->samples > VK_SAMPLE_COUNT_1_BIT))
++         return false;
++      cmd->state.rp.gmem_disable_reason = "TU_DEBUG(SYSMEM)";
++      return true;
++   }
++   const bool strict_sysmem = (sheng_mode == 's') || (sheng_mode == 'm' && rp_area < 1500000ULL) || (sheng_mode == 'h' && (rp_area < 1500000ULL || cmd->state.rp.drawcall_count <= 6));
+    for (unsigned i = 0; !(forced_sysmem && strict_sysmem) && i < cmd->state.pass->attachment_count; i++) {
+       const struct tu_image_view *iview = cmd->state.attachments[i];
+       if (iview && !(iview->image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) && iview->image->mem &&
+@@ -7318,6 +7457,7 @@
+                      const VkRenderingInfo *pRenderingInfo)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_nt01_note_begin_rendering((uintptr_t)commandBuffer);
+ 
+    tu_setup_dynamic_render_pass(cmd, pRenderingInfo);
+    tu_setup_dynamic_framebuffer(cmd, pRenderingInfo);
+@@ -10078,6 +10218,7 @@
+    }
+ 
+    if (!cmd_buffer->state.suspending) {
++      tu_nt01_apply_final_store_discard(commandBuffer, cmd_buffer);
+       tu_cs_end(&cmd_buffer->draw_cs);
+       tu_cs_end(&cmd_buffer->draw_epilogue_cs);
+ 
+--- a/src/freedreno/vulkan/tu_frame_diagnostic.h
++++ b/src/freedreno/vulkan/tu_frame_diagnostic.h
+@@ -29,7 +29,7 @@
+       char args[1100] = {};
+       size_t size = sizeof args - 1;
+       const char *at = sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0 ? args : nullptr;
+-      while (at && (at = strstr(at, "tum=")) && at != args && at[-1] != ' ') at += 4; mode = at && (at[4] == 'g' || at[4] == 's' || at[4] == 'a') ? at[4] : 0;
++      while (at && (at = strstr(at, "tum=")) && at != args && at[-1] != ' ') at += 4; mode = at && (at[4] == 'g' || at[4] == 's' || at[4] == 'a' || at[4] == 't' || at[4] == 'm' || at[4] == 'd' || at[4] == 'h') ? at[4] : 0;
+    }
+    if (mode == 'a')
+       return (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 8000000000ull) & 1 ? 'g' : 0;
+--- /dev/null
++++ b/src/freedreno/vulkan/tu_nt01_objc.mm
+@@ -0,0 +1,281 @@
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#import <objc/runtime.h>
++#include <os/lock.h>
++#include <os/log.h>
++#include <atomic>
++#include <stdint.h>
++#include <string.h>
++
++extern "C" bool nt01_boot_arg_set(const char *arg);
++extern "C" uintptr_t tu_nt01_take_last_begun_cmd(void);
++extern "C" void tu_nt01_arm_cmd_store_discard(uintptr_t cmd_key, uint32_t flags);
++
++static char kNt01EncStateKey;
++static os_unfair_lock gNt01StateInitLock = OS_UNFAIR_LOCK_INIT;
++static Class gRenderEncClass = Nil;
++static SEL gSelSetLineWidth = nullptr;
++
++static id (*gOrigRenderEncWithDesc)(id, SEL, MTLRenderPassDescriptor *) = nullptr;
++static void (*gOrigSetHandle)(id, SEL, void *) = nullptr;
++static bool (*gOrigCheckWhat)(id, SEL, bool, const char *) = nullptr;
++static void (*gOrigSetLineWidth)(id, SEL, float) = nullptr;
++static void (*gOrigEndEncoding)(id, SEL) = nullptr;
++static void (*gOrigSetColorStore)(id, SEL, MTLStoreAction, NSUInteger) = nullptr;
++static void (*gOrigSetDepthStore)(id, SEL, MTLStoreAction) = nullptr;
++static void (*gOrigSetStencilStore)(id, SEL, MTLStoreAction) = nullptr;
++
++@interface Nt01RenderEncState : NSObject {
++@public
++   uint8_t colorStores[8];
++   uint8_t depthStore;
++   uint8_t stencilStore;
++   std::atomic<uintptr_t> vkCmd;
++   std::atomic<uint32_t> queuedLineWidths;
++   std::atomic<uint32_t> endMarkerLineWidth;
++   std::atomic<uint32_t> seenLineWidths;
++   std::atomic<uint32_t> packedFlags;
++}
++@end
++
++@implementation Nt01RenderEncState
++- (instancetype)init {
++   if ((self = [super init])) {
++      memset(colorStores, 0xff, sizeof(colorStores));
++      depthStore = 0xff;
++      stencilStore = 0xff;
++      vkCmd.store(0, std::memory_order_relaxed);
++      queuedLineWidths.store(0, std::memory_order_relaxed);
++      endMarkerLineWidth.store(0, std::memory_order_relaxed);
++      seenLineWidths.store(0, std::memory_order_relaxed);
++      packedFlags.store(0, std::memory_order_relaxed);
++   }
++   return self;
++}
++@end
++
++static Nt01RenderEncState *
++nt01_get_state(id obj, bool create)
++{
++   Nt01RenderEncState *st = (Nt01RenderEncState *)objc_getAssociatedObject(obj, &kNt01EncStateKey);
++   if (st || !create)
++      return st;
++   os_unfair_lock_lock(&gNt01StateInitLock);
++   st = (Nt01RenderEncState *)objc_getAssociatedObject(obj, &kNt01EncStateKey);
++   if (!st) {
++      st = [[Nt01RenderEncState alloc] init];
++      objc_setAssociatedObject(obj, &kNt01EncStateKey, st, OBJC_ASSOCIATION_RETAIN);
++   }
++   os_unfair_lock_unlock(&gNt01StateInitLock);
++   return st;
++}
++
++static id
++nt01_swizzled_renderCommandEncoderWithDescriptor(id self, SEL _cmd, MTLRenderPassDescriptor *desc)
++{
++   id enc = gOrigRenderEncWithDesc(self, _cmd, desc);
++   if (!enc || !desc)
++      return enc;
++   Nt01RenderEncState *st = nt01_get_state(enc, true);
++   for (unsigned i = 0; i < 8; i++) {
++      MTLRenderPassColorAttachmentDescriptor *ca = desc.colorAttachments[i];
++      st->colorStores[i] = (ca && ca.texture) ? (uint8_t)ca.storeAction : 0xff;
++   }
++   MTLRenderPassDepthAttachmentDescriptor *da = desc.depthAttachment;
++   st->depthStore = (da && da.texture) ? (uint8_t)da.storeAction : 0xff;
++   MTLRenderPassStencilAttachmentDescriptor *sa = desc.stencilAttachment;
++   st->stencilStore = (sa && sa.texture) ? (uint8_t)sa.storeAction : 0xff;
++   return enc;
++}
++
++static void
++nt01_swizzled_setHandle(id self, SEL _cmd, void *handle)
++{
++   uintptr_t lastCmd = tu_nt01_take_last_begun_cmd();
++   if (handle && lastCmd && gRenderEncClass && [self isKindOfClass:gRenderEncClass]) {
++      Nt01RenderEncState *st = nt01_get_state(self, true);
++      st->vkCmd.store(lastCmd, std::memory_order_release);
++   }
++   gOrigSetHandle(self, _cmd, handle);
++}
++
++static void
++nt01_swizzled_setLineWidth(id self, SEL _cmd, float width)
++{
++   if (Nt01RenderEncState *st = nt01_get_state(self, false))
++      st->queuedLineWidths.fetch_add(1, std::memory_order_relaxed);
++   gOrigSetLineWidth(self, _cmd, width);
++}
++
++static void
++nt01_swizzled_setColorStoreAction(id self, SEL _cmd, MTLStoreAction action, NSUInteger idx)
++{
++   if (idx < 8) {
++      if (Nt01RenderEncState *st = nt01_get_state(self, false)) {
++         if (st->colorStores[idx] != 0xff)
++            st->colorStores[idx] = (uint8_t)action;
++      }
++   }
++   if (gOrigSetColorStore)
++      gOrigSetColorStore(self, _cmd, action, idx);
++}
++
++static void
++nt01_swizzled_setDepthStoreAction(id self, SEL _cmd, MTLStoreAction action)
++{
++   if (Nt01RenderEncState *st = nt01_get_state(self, false)) {
++      if (st->depthStore != 0xff)
++         st->depthStore = (uint8_t)action;
++   }
++   if (gOrigSetDepthStore)
++      gOrigSetDepthStore(self, _cmd, action);
++}
++
++static void
++nt01_swizzled_setStencilStoreAction(id self, SEL _cmd, MTLStoreAction action)
++{
++   if (Nt01RenderEncState *st = nt01_get_state(self, false)) {
++      if (st->stencilStore != 0xff)
++         st->stencilStore = (uint8_t)action;
++   }
++   if (gOrigSetStencilStore)
++      gOrigSetStencilStore(self, _cmd, action);
++}
++
++static void
++nt01_noop_setColorStoreOptions(id, SEL, MTLStoreActionOptions, NSUInteger) {}
++static void
++nt01_noop_setDsStoreOptions(id, SEL, MTLStoreActionOptions) {}
++
++static void
++nt01_swizzled_endEncoding(id self, SEL _cmd)
++{
++   if (Nt01RenderEncState *st = nt01_get_state(self, false)) {
++      uint32_t flags = 0;
++      for (unsigned i = 0; i < 8; i++) {
++         const uint8_t s = st->colorStores[i];
++         if (s == (uint8_t)MTLStoreActionDontCare)
++            flags |= (1u << i);
++         else if (s == (uint8_t)MTLStoreActionMultisampleResolve)
++            flags |= (1u << (8 + i));
++      }
++      if (st->depthStore != 0xff) {
++         if (st->depthStore == (uint8_t)MTLStoreActionDontCare)
++            flags |= (1u << 16);
++         else if (st->depthStore == (uint8_t)MTLStoreActionMultisampleResolve)
++            flags |= (1u << 17);
++         else
++            flags |= (1u << 20);
++      }
++      if (st->stencilStore != 0xff) {
++         if (st->stencilStore == (uint8_t)MTLStoreActionDontCare)
++            flags |= (1u << 18);
++         else if (st->stencilStore == (uint8_t)MTLStoreActionMultisampleResolve)
++            flags |= (1u << 19);
++         else
++            flags |= (1u << 21);
++      }
++      const bool anyDiscard = (flags & 0x000fffffu) != 0;
++      if (anyDiscard && gOrigSetLineWidth) {
++         st->packedFlags.store(flags, std::memory_order_release);
++         const uint32_t marker = st->queuedLineWidths.fetch_add(1, std::memory_order_relaxed) + 1;
++         st->endMarkerLineWidth.store(marker, std::memory_order_release);
++         gOrigSetLineWidth(self, gSelSetLineWidth, 1.0f);
++      }
++   }
++   gOrigEndEncoding(self, _cmd);
++}
++
++static bool
++nt01_swizzled_checkWhat(id self, SEL _cmd, bool ok, const char *what)
++{
++   if (what) {
++      if (what[0] == 's' && what[3] == 'L' && strcmp(what, "setLineWidth") == 0) {
++         if (Nt01RenderEncState *st = nt01_get_state(self, false)) {
++            const uint32_t seen = st->seenLineWidths.fetch_add(1, std::memory_order_relaxed) + 1;
++            const uint32_t target = st->endMarkerLineWidth.load(std::memory_order_acquire);
++            if (target && seen == target) {
++               const uintptr_t cmd = st->vkCmd.load(std::memory_order_acquire);
++               const uint32_t flags = st->packedFlags.load(std::memory_order_acquire);
++               if (cmd && flags)
++                  tu_nt01_arm_cmd_store_discard(cmd, flags);
++            }
++         }
++      } else if (what[0] == 'e' && what[3] == 'E' && strcmp(what, "endEncoding") == 0) {
++         if (gRenderEncClass && [self isKindOfClass:gRenderEncClass]) {
++            if (Nt01RenderEncState *st = nt01_get_state(self, false)) {
++               const uintptr_t cmd = st->vkCmd.load(std::memory_order_acquire);
++               if (cmd)
++                  tu_nt01_arm_cmd_store_discard(cmd, 0);
++            }
++         }
++      }
++   }
++   return gOrigCheckWhat(self, _cmd, ok, what);
++}
++
++__attribute__((constructor)) static void
++nt01_install_metal_store_discard_hooks(void)
++{
++   if (nt01_boot_arg_set("nt01-keep-stores=1"))
++      return;
++   Class cbCls = objc_getClass("NBCommandBuffer");
++   Class encCls = objc_getClass("NBEncoder");
++   Class reCls = objc_getClass("NBRenderEncoder");
++   if (!cbCls || !encCls || !reCls)
++      return;
++   gRenderEncClass = reCls;
++   gSelSetLineWidth = @selector(setLineWidth:);
++
++   Method mRender = class_getInstanceMethod(cbCls, @selector(renderCommandEncoderWithDescriptor:));
++   Method mSetHandle = class_getInstanceMethod(encCls, sel_registerName("setHandle:"));
++   Method mCheck = class_getInstanceMethod(encCls, sel_registerName("check:what:"));
++   Method mLine = class_getInstanceMethod(reCls, gSelSetLineWidth);
++   Method mEnd = class_getInstanceMethod(reCls, @selector(endEncoding));
++   if (!mRender || !mSetHandle || !mCheck || !mLine || !mEnd)
++      return;
++
++   gOrigRenderEncWithDesc = (decltype(gOrigRenderEncWithDesc))method_setImplementation(
++      mRender, (IMP)nt01_swizzled_renderCommandEncoderWithDescriptor);
++   gOrigSetHandle = (decltype(gOrigSetHandle))method_setImplementation(
++      mSetHandle, (IMP)nt01_swizzled_setHandle);
++   gOrigCheckWhat = (decltype(gOrigCheckWhat))method_setImplementation(
++      mCheck, (IMP)nt01_swizzled_checkWhat);
++   gOrigSetLineWidth = (decltype(gOrigSetLineWidth))method_setImplementation(
++      mLine, (IMP)nt01_swizzled_setLineWidth);
++   gOrigEndEncoding = (decltype(gOrigEndEncoding))method_setImplementation(
++      mEnd, (IMP)nt01_swizzled_endEncoding);
++
++   SEL selCS = @selector(setColorStoreAction:atIndex:);
++   if (Method m = class_getInstanceMethod(reCls, selCS)) {
++      if (class_addMethod(reCls, selCS, (IMP)nt01_swizzled_setColorStoreAction, method_getTypeEncoding(m)))
++         gOrigSetColorStore = nullptr;
++      else
++         gOrigSetColorStore = (decltype(gOrigSetColorStore))method_setImplementation(m, (IMP)nt01_swizzled_setColorStoreAction);
++   } else {
++      class_addMethod(reCls, selCS, (IMP)nt01_swizzled_setColorStoreAction, "v32@0:8Q16Q24");
++   }
++
++   SEL selDS = @selector(setDepthStoreAction:);
++   if (Method m = class_getInstanceMethod(reCls, selDS)) {
++      if (!class_addMethod(reCls, selDS, (IMP)nt01_swizzled_setDepthStoreAction, method_getTypeEncoding(m)))
++         gOrigSetDepthStore = (decltype(gOrigSetDepthStore))method_setImplementation(m, (IMP)nt01_swizzled_setDepthStoreAction);
++   } else {
++      class_addMethod(reCls, selDS, (IMP)nt01_swizzled_setDepthStoreAction, "v24@0:8Q16");
++   }
++
++   SEL selSS = @selector(setStencilStoreAction:);
++   if (Method m = class_getInstanceMethod(reCls, selSS)) {
++      if (!class_addMethod(reCls, selSS, (IMP)nt01_swizzled_setStencilStoreAction, method_getTypeEncoding(m)))
++         gOrigSetStencilStore = (decltype(gOrigSetStencilStore))method_setImplementation(m, (IMP)nt01_swizzled_setStencilStoreAction);
++   } else {
++      class_addMethod(reCls, selSS, (IMP)nt01_swizzled_setStencilStoreAction, "v24@0:8Q16");
++   }
++
++   class_addMethod(reCls, @selector(setColorStoreActionOptions:atIndex:), (IMP)nt01_noop_setColorStoreOptions, "v32@0:8Q16Q24");
++   class_addMethod(reCls, @selector(setDepthStoreActionOptions:), (IMP)nt01_noop_setDsStoreOptions, "v24@0:8Q16");
++   class_addMethod(reCls, @selector(setStencilStoreActionOptions:), (IMP)nt01_noop_setDsStoreOptions, "v24@0:8Q16");
++
++   os_log(OS_LOG_DEFAULT, "TurnipNT01: installed Metal DontCare/MSAA final store discard hooks (prog=%{public}s)",
++          getprogname() ?: "?");
++}

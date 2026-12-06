@@ -1,0 +1,37 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -382,10 +382,13 @@
+ 		__asm__ volatile("dsb sy" ::: "memory");
+ 	}
+ 	nt01_tcr_record(38);
+-#if T0SZ_USER != T0SZ_BOOT && !defined(BCM2837)
++#if T0SZ_USER != T0SZ_BOOT
+ 	/* Final TTBR0 size before the first pointer is signed (see TCR_EL1_KVA_ENTRY). */
++#if !defined(BCM2837)
+ 	set_tcr(TCR_EL1_KVA_ENTRY);
++#endif
+ 	nt01_tcr_record(39);
++#if !defined(BCM2837)
+ 	flush_core_tlb();
+ 	{
+ 		volatile uint64_t *t = (volatile uint64_t *)(uintptr_t)0xD7F80520ULL;
+@@ -394,6 +397,7 @@
+ 		t[2] = v;
+ 		__asm__ volatile("dsb sy" ::: "memory");
+ 	}
++#endif
+ 	nt01_tcr_record(40);
+ #endif /* T0SZ_USER != T0SZ_BOOT */
+ 
+@@ -623,6 +627,11 @@
+ 
+ 	boot_progress_stage("arm_vm_init enter");
+ 	arm_vm_init(xmaxmem, args);
++
++#if defined(BCM2837)
++	set_tcr(TCR_EL1_KVA_ENTRY);
++	flush_core_tlb();
++#endif
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+ 	if (debug_boot_arg) {

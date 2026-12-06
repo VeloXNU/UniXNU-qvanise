@@ -1,0 +1,85 @@
+--- a/kern_exec.c
++++ b/kern_exec.c
+@@ -286,4 +286,13 @@
+ extern void task_set_did_exec_flag(task_t task);
+ extern void task_clear_exec_copy_flag(task_t task);
++extern void nt01_desktop_event(unsigned, uint32_t, uint32_t, const char *);
++static __attribute__((minsize,noinline)) void nt01_service_exec(proc_t p)
++{
++	pid_t pid = proc_getpid(p);
++	if (pid <= 1) return;
++	pid_t ppid = proc_ppid(p);
++	if (!strcmp(p->p_name, "backboardd")) nt01_desktop_event(5, (uint32_t)pid, (uint32_t)ppid, NULL);
++	if (!strcmp(p->p_name, "SpringBoard")) nt01_desktop_event(6, (uint32_t)pid, (uint32_t)ppid, NULL);
++}
+ proc_t proc_exec_switch_task(proc_t old_proc, proc_t new_proc, task_t old_task,
+     task_t new_task, struct image_params *imgp, void **inherit);
+@@ -5635,4 +5644,5 @@
+ 	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+ 	if (!error && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
++		if (!error) nt01_service_exec(p);
+ 		proc_knote(p, NOTE_EXEC);
+ 	}
+@@ -6295,4 +6305,5 @@
+ 	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+ 	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
++		if (!error) nt01_service_exec(p);
+ 		proc_knote(p, NOTE_EXEC);
+ 	}
+@@ -8708,4 +8719,6 @@
+ 	}
+ }
++#include <sys/stdio.h>
++#include "Nt01WifiRestore.h"
+ static void
+ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+@@ -8715,4 +8728,8 @@
+ 		return;
+ 	}
++	uint32_t wifi_restore = 0;
++	if (PE_parse_boot_argn("nt01-wifi-restore", &wifi_restore, sizeof(wifi_restore)) && wifi_restore == 1) {
++		nt01_wifi_restore_legacy(p, scratch);
++	}
+ 	native_gpu_addon_install(p, scratch);
+ 	static const char extensions_source[] = "/private/var/ngpu/addons", extensions_point[] = "/System/Library/Extensions";
+@@ -8750,20 +8767,24 @@
+ 	    "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver", "/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist",
+ 	    &native_gpu_addon4_stage, &native_gpu_addon4_status);
+-	/* iPadOS 27 imports jobs from this precompiled dictionary. The owner
+-	 * overlay adds its Wi-Fi job while retaining every original entry. */
+-	static const char wifi_xpc_source[] = "/private/var/ngpu/xpc";
+-	static const char wifi_xpc_point[] = "/System/Library/xpc";
+-	static volatile int wifi_cache_stage, wifi_cache_status;
+-	native_gpu_addon_mount(p, scratch, 0x600, wifi_xpc_source, sizeof(wifi_xpc_source),
+-	    wifi_xpc_point, sizeof(wifi_xpc_point), "/System/Library/xpc/foreground_user_endpoints.plist",
+-	    "/System/Library/xpc/launchd.plist", &wifi_cache_stage, &wifi_cache_status);
+-	printf("wifi: launchd cache mount stage %d status %d\n", wifi_cache_stage, wifi_cache_status);
+-	/* xpcproxy's system policy requires a system executable entry point. */
+-	static const char wifi_bin_source[] = "/private/var/ngpu/wifi-bin", wifi_bin_point[] = "/usr/libexec";
+-	static volatile int wifi_bin_stage, wifi_bin_status;
+-	native_gpu_addon_mount(p, scratch, 0x600, wifi_bin_source, sizeof(wifi_bin_source),
+-	    wifi_bin_point, sizeof(wifi_bin_point), "/usr/libexec/launchd_cache_loader",
+-	    "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
+-	printf("wifi: service executable mount stage %d status %d\n", wifi_bin_stage, wifi_bin_status);
++	uint32_t wifi_services = 0;
++	if ((PE_parse_boot_argn("nt01-wifi-services", &wifi_services, sizeof(wifi_services)) && wifi_services == 1) ||
++	    (PE_parse_boot_argn("nt01-wifi", &wifi_services, sizeof(wifi_services)) && wifi_services == 1)) {
++		/* iPadOS 27 imports jobs from this precompiled dictionary. The owner
++		 * overlay adds its Wi-Fi job while retaining every original entry. */
++		static const char wifi_xpc_source[] = "/private/var/ngpu/nt01-wifi/xpc";
++		static const char wifi_xpc_point[] = "/System/Library/xpc";
++		static volatile int wifi_cache_stage, wifi_cache_status;
++		native_gpu_addon_mount(p, scratch, 0x600, wifi_xpc_source, sizeof(wifi_xpc_source),
++		    wifi_xpc_point, sizeof(wifi_xpc_point), "/System/Library/xpc/foreground_user_endpoints.plist",
++		    "/System/Library/xpc/launchd.plist", &wifi_cache_stage, &wifi_cache_status);
++		printf("wifi: launchd cache mount stage %d status %d\n", wifi_cache_stage, wifi_cache_status);
++		/* xpcproxy's system policy requires a system executable entry point. */
++		static const char wifi_bin_source[] = "/private/var/ngpu/nt01-wifi/bin", wifi_bin_point[] = "/usr/libexec";
++		static volatile int wifi_bin_stage, wifi_bin_status;
++		native_gpu_addon_mount(p, scratch, 0x600, wifi_bin_source, sizeof(wifi_bin_source),
++		    wifi_bin_point, sizeof(wifi_bin_point), "/usr/libexec/launchd_cache_loader",
++		    "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
++		printf("wifi: service executable mount stage %d status %d\n", wifi_bin_stage, wifi_bin_status);
++	}
+ 	/* Standard system paths retain launchd policy and dyld library lookup. */
+ 	uint32_t bluetooth_enabled = 0;

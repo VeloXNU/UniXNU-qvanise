@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/dts-v1/;
+
+/ {
+    model = "nubia Pad Pro NT01 (PQ83P02)";
+    compatible = "nubia,qvanise", "qcom,sm8650";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&gic>;
+
+    // The matching vendor boot firmware must supply the usable DRAM map.
+    // The generic vendor DTBs have a zero-filled /memory reg property.
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+
+        // First-probe assumption. Confirm the entry affinity on the tablet.
+        cpu@0 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a520";
+            reg = <0 0>;
+            unixnu,cluster-type = "E";
+        };
+
+        cpu@100 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a520";
+            reg = <0 0x100>;
+            unixnu,cluster-type = "E";
+            status = "disabled";
+        };
+        cpu@200 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a720";
+            reg = <0 0x200>;
+            unixnu,cluster-type = "P";
+            status = "disabled";
+        };
+        cpu@300 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a720";
+            reg = <0 0x300>;
+            unixnu,cluster-type = "P";
+            status = "disabled";
+        };
+        cpu@400 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a720";
+            reg = <0 0x400>;
+            unixnu,cluster-type = "P";
+            status = "disabled";
+        };
+        cpu@500 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a720";
+            reg = <0 0x500>;
+            unixnu,cluster-type = "P";
+            status = "disabled";
+        };
+        cpu@600 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a720";
+            reg = <0 0x600>;
+            unixnu,cluster-type = "P";
+            status = "disabled";
+        };
+        cpu@700 {
+            device_type = "cpu";
+            compatible = "arm,cortex-x4";
+            reg = <0 0x700>;
+            unixnu,cluster-type = "P";
+            status = "disabled";
+        };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    timer {
+        compatible = "arm,armv8-timer";
+        interrupts = <1 13 0xff08>, <1 14 0xff08>, <1 11 0xff08>, <1 12 0xff08>;
+        clock-frequency = <19200000>;
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        gic: interrupt-controller@17100000 {
+            compatible = "arm,gic-v3";
+            unixnu,adt-name = "intc";
+            reg = <0 0x17100000 0 0x10000>, <0 0x17180000 0 0x200000>;
+            #address-cells = <0>;
+            #interrupt-cells = <3>;
+            #redistributor-regions = <1>;
+            interrupt-controller;
+            redistributor-stride = <0 0x40000>;
+        };
+    };
+};

@@ -1,0 +1,78 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1102,16 +1102,21 @@
+  * according to the device's boot-args.
+  */
+ 
+-/* NT01 debug-only RAMCON panic observer: ring at 0xD7E00000, meta at 0xD7EF0000. */
+-#define NT01_DBG_RING 0xD7E00000ULL
+-#define NT01_DBG_META 0xD7EF0000ULL
++/* NT01 debug-only RAMCON panic observer: physical ring at 0xD7E00000; after
++ * arm_vm_init the address must go through the physical aperture mapping. */
++#define NT01_DBG_RING_PA 0xD7E00000ULL
++#define NT01_DBG_META_PA 0xD7EF0000ULL
+ #define NT01_DBG_TEXT 0xE0000U
++extern vm_offset_t ml_static_ptovirt(vm_offset_t);
++extern void flush_dcache(vm_offset_t, unsigned int, boolean_t);
+ static char *nt01_dbg_ptr;
++static char *nt01_dbg_va;
++static char *nt01_dbg_meta_va;
+ static void
+ nt01_dbg_putc(char c)
+ {
+-	if (nt01_dbg_ptr >= (char *)NT01_DBG_RING &&
+-	    nt01_dbg_ptr < (char *)(NT01_DBG_RING + NT01_DBG_TEXT)) {
++	if (nt01_dbg_ptr >= nt01_dbg_va &&
++	    nt01_dbg_ptr < nt01_dbg_va + NT01_DBG_TEXT) {
+ 		*nt01_dbg_ptr++ = c;
+ 	}
+ }
+@@ -1137,11 +1142,17 @@
+ static void
+ nt01_dbg_panic_enter(const char *str)
+ {
+-	volatile uint64_t *meta = (volatile uint64_t *)NT01_DBG_META;
++	volatile uint64_t *meta;
+ 	uint64_t esr, far, elr, spsr;
+-	nt01_dbg_ptr = (char *)NT01_DBG_RING;
+-	debug_buf_base = (char *)NT01_DBG_RING;
+-	debug_buf_ptr = (char *)NT01_DBG_RING;
++	nt01_dbg_va = (char *)(uintptr_t)ml_static_ptovirt((vm_offset_t)NT01_DBG_RING_PA);
++	nt01_dbg_meta_va = (char *)(uintptr_t)ml_static_ptovirt((vm_offset_t)NT01_DBG_META_PA);
++	if (!nt01_dbg_va || !nt01_dbg_meta_va) {
++		return;
++	}
++	meta = (volatile uint64_t *)nt01_dbg_meta_va;
++	nt01_dbg_ptr = nt01_dbg_va;
++	debug_buf_base = nt01_dbg_va;
++	debug_buf_ptr = nt01_dbg_va;
+ 	debug_buf_size = NT01_DBG_TEXT;
+ 	nt01_dbg_puts("\n[NT01DBG] panic entry\nfmt=");
+ 	nt01_dbg_puts(str ? str : "(null)");
+@@ -1168,13 +1179,14 @@
+ 		}
+ 	}
+ 	meta[0] = 0x4e543031444247ULL;
+-	meta[1] = (uint64_t)(uintptr_t)NT01_DBG_RING;
++	meta[1] = (uint64_t)(uintptr_t)nt01_dbg_va;
+ 	meta[2] = (uint64_t)(uintptr_t)nt01_dbg_ptr;
+-	meta[3] = (uint64_t)(uintptr_t)NT01_DBG_META;
++	meta[3] = (uint64_t)(uintptr_t)nt01_dbg_meta_va;
+ 	meta[4] = 0x4e54303150414e43ULL;
++	flush_dcache((vm_offset_t)(uintptr_t)nt01_dbg_va, NT01_DBG_TEXT, FALSE);
++	flush_dcache((vm_offset_t)(uintptr_t)nt01_dbg_meta_va, 0x1000, FALSE);
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+-
+ #undef panic
+ void
+ panic(const char *str, ...)
+@@ -2001,7 +2013,7 @@
+ void
+ debug_putc(char c)
+ {
+-	if (debug_buf_base == (char *)NT01_DBG_RING && nt01_dbg_ptr) {
++	if (nt01_dbg_va && debug_buf_base == nt01_dbg_va && nt01_dbg_ptr) {
+ 		nt01_dbg_putc(c);
+ 		debug_buf_ptr = nt01_dbg_ptr;
+ 		return;

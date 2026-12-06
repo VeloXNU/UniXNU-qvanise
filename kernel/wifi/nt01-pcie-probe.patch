@@ -1,0 +1,183 @@
+--- a/WifiProbe.cpp
++++ b/WifiProbe.cpp
+@@ -634,6 +634,9 @@
++struct DmaWindow {uint8_t *va; uint64_t iova; size_t bytes;};
+ struct Arena {uint8_t *va; uint64_t iova; size_t bytes; struct Block {uint32_t off, size; bool used;} *blocks; unsigned count; size_t used, peak; unsigned failures;} gArena;
+-bool arenaInit() {
+-    if (&native_ufs_extra_va == nullptr || !native_ufs_extra_va || !native_ufs_extra_bytes) return false;
++bool arenaInit(const DmaWindow *aperture) {
++    if (!aperture && (&native_ufs_extra_va == nullptr || !native_ufs_extra_va || !native_ufs_extra_bytes)) return false;
+     if (!gArena.blocks) gArena.blocks = static_cast<Arena::Block *>(IOMallocData(kArenaBlocks * sizeof(Arena::Block)));
+     if (!gArena.blocks) return false;
+-    gArena.va = native_ufs_extra_va; gArena.iova = native_ufs_extra_iova; gArena.bytes = native_ufs_extra_bytes;
++    gArena.va = aperture ? aperture->va : native_ufs_extra_va;
++    gArena.iova = aperture ? aperture->iova : native_ufs_extra_iova;
++    gArena.bytes = aperture ? aperture->bytes : native_ufs_extra_bytes;
+@@ -732,1 +735,2 @@
++static bool nt01WifiRuntimeLog;
+ void pLog(int level, const char *line) {
+@@ -744,3 +748,7 @@
+-    if (!native_wifi_text) {++gLogRepeats; return;}
++    if (!native_wifi_text && !nt01WifiRuntimeLog)
++        {++gLogRepeats; return;}
+     memmove(&recent[1], &recent[0], sizeof recent - sizeof recent[0]);
+     recent[0] = h;
++    if (nt01WifiRuntimeLog && level <= 6)
++        kprintf("NT01_WIFI_STACK %.100s\n", line);
++    if (!native_wifi_text) {++gLogRepeats; return;}
+@@ -1195,4 +1203,6 @@
+-void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
++#include "Nt01UsbWifiJoin.inc"
++
++void wifiStack(volatile uint32_t *m, uint64_t barBytes, bool useMsi = true, const DmaWindow *aperture = nullptr) {
+     volatile uint32_t *st = native_wifi_mhi;
+-    if (!arenaInit()) {st[0] = (uint32_t)-11; return;}
+-    pLog(6, native_ufs_extra_uncached ? "wifi: DMA window mapped uncached" : "wifi: DMA window mapped cached (no second mapping)");
++    if (!arenaInit(aperture)) {st[0] = (uint32_t)-11; return;}
++    pLog(6, !aperture && native_ufs_extra_uncached ? "wifi: DMA window mapped uncached" : "wifi: DMA window mapped cached (no second mapping)");
+@@ -1228,4 +1238,9 @@
+-    const int control = controlStart();
++    // cfg80211 binds to this transport during nw_wifi_start.
++    const int control = controlStart();
+     if (control) native_wifi_logf(3, "wifi: control endpoint registration failed: %d", control);
++    if (!useMsi && control) return;
+     const int r = nw_wifi_start(&plat, &board);
+     st[0] = r ? (uint32_t)(0x80000000u | (uint32_t)(-r & 0xffff)) : 21;
++    if (!useMsi && r) return;
++    if (!useMsi)
++        kprintf("NT01_WIFI_STACK driver registered\n");
+@@ -1236,1 +1251,1 @@
+-    const int msi = msiAttach();
++    const int msi = useMsi ? msiAttach() : ENOTSUP;
+@@ -1249,2 +1264,7 @@
+-        if (!netDone && nw_wifi_stats.stage >= 4) {netDone = true; netStart();}
++        if (!netDone && nw_wifi_stats.stage >= 4) {
++            netDone = true;
++            netStart();
++            if (!useMsi) __atomic_store_n(&nt01UsbJoinReady, true, __ATOMIC_RELEASE);
++        }
++        if (!useMsi && netDone) nt01UsbWifiJoinPoll();
+         if (!busy) {
+@@ -1664,3 +1684,107 @@
++#include "Nt01WifiPins.h"
++#include "Nt01WifiCesta.inc"
++#include "Nt01WifiClocks.inc"
++
++static int nt01WifiPowerPins() {
++    using namespace Nt01Wifi;
++    Window gcc{}, tlmm{};
++    if (!mapWindow(gcc, kGcc, 0x80000) || !mapWindow(tlmm, kTlmm, 0x60000)) {
++        release(tlmm);
++        release(gcc);
++        return 10;
++    }
++    auto *wlan = tlmm.va + enablePin * (0x1000 / 4);
++    auto *reset = tlmm.va + resetPin * (0x1000 / 4);
++    auto *status = tlmm.va + statusPin * (0x1000 / 4);
++    auto *collapse = gcc.va + pcieCollapseOffset / 4;
++    const uint32_t wlanCfg = wlan[0], wlanIo = wlan[1], resetCfg = reset[0], resetIo = reset[1];
++    const uint32_t off = *collapse & pcieCollapseMask;
++    int result = 11;
++    // Refuse to reconfigure a pin in another function or to cycle an
++    // inherited live WLAN. Both power domains must initially be off.
++    if (off == pcieCollapseMask && !((wlanCfg | resetCfg | status[0]) & muxMask) &&
++        !(wlanIo & (input | output)) && !(resetIo & (input | output)) &&
++        !(status[0] & outputEnable) &&
++        !((gcc.va[kGdsc / 4] | gcc.va[kPhyGdsc / 4]) & (1u << 31))) {
++        setPin(tlmm.va, resetPin, (resetCfg & ~gpioFields) | resetOutput, 0);
++        __asm__ volatile("dsb sy" ::: "memory");
++        if ((reset[0] & gpioFields) == resetOutput && !(reset[1] & (input | output))) {
++            setPin(tlmm.va, enablePin, (wlanCfg & ~gpioFields) | enableOutput, 1);
++            IOSleep(60);
++            result = 12;
++            if ((wlan[0] & gpioFields) == enableOutput && (wlan[1] & (input | output)) == (input | output)) {
++                *collapse = *collapse & ~pcieCollapseMask;
++                uint32_t core = 0, phy = 0;
++                for (unsigned attempt = 0; attempt < 100; ++attempt) {
++                    core = gcc.va[kGdsc / 4];
++                    phy = gcc.va[kPhyGdsc / 4];
++                    if (core & phy & (1u << 31))
++                        break;
++                    IODelay(10);
++                }
++                result = (core & phy & (1u << 31)) ? 0 : 13;
++                unsigned clocks = 0;
++                if (!result && PE_parse_boot_argn("nt01-wifi-clocks", &clocks, sizeof(clocks)) && clocks == 1)
++                    result = nt01WifiClockCheck(gcc.va, tlmm.va);
++                kprintf("NT01_WIFI_DOMAINS core=%08x phy=%08x sw_ctrl=%x\n", core, phy, status[1] & input);
++                if (result == powerRuntimeOwned) {
++                    nt01WifiRuntime.tlmm = tlmm;
++                    release(gcc);
++                    return result;
++                }
++                if (result == powerRestoreUncertain) {
++                    // The CRM still owns a pending switch. Keep its clocks
++                    // and domains available while holding the endpoint in reset.
++                    setPin(tlmm.va, enablePin, wlanCfg, 0);
++                    release(tlmm);
++                    release(gcc);
++                    return result;
++                }
++                *collapse = (*collapse & ~pcieCollapseMask) | off;
++                for (unsigned attempt = 0; attempt < 100; ++attempt) {
++                    core = gcc.va[kGdsc / 4];
++                    phy = gcc.va[kPhyGdsc / 4];
++                    if (!((core | phy) & (1u << 31)))
++                        break;
++                    IODelay(10);
++                }
++                if ((*collapse & pcieCollapseMask) != off || ((core | phy) & (1u << 31)))
++                    result = 14;
++            }
++            setPin(tlmm.va, enablePin, wlanCfg, (wlanIo & output) != 0);
++        }
++        setPin(tlmm.va, resetPin, resetCfg, (resetIo & output) != 0);
++        if (wlan[0] != wlanCfg || reset[0] != resetCfg ||
++            ((wlan[1] ^ wlanIo) & output) || ((reset[1] ^ resetIo) & output))
++            result = 14;
++    }
++    kprintf("NT01_WIFI_PINS complete=%d\n", result);
++    release(tlmm);
++    release(gcc);
++    return result;
++}
++
++// NT01 stock DT uses WLAN_EN=16, WLAN_SW_CTRL=19, PERST=94.
++// This diagnostic reads only GCC and TLMM, which are outside the gated PCIe blocks.
++void nt01WifiProbeThread(void *, wait_result_t) {
++    constexpr unsigned pins[] = {16, 19, 94};
++    Window gcc = {}, tlmm = {};
++    if (!mapWindow(gcc, kGcc, 0x80000) || !mapWindow(tlmm, kTlmm, 0x60000)) {
++        kprintf("NT01_WIFI_PROBE map_failed\n");
++    } else {
++        const uint32_t core = gcc.va[kGdsc / 4];
++        const uint32_t phy = gcc.va[kPhyGdsc / 4];
++        const uint32_t ahb = gcc.va[kBranches[2] / 4];
++        const uint32_t pipe = gcc.va[kBranches[4] / 4];
++        uint32_t pinsIo[3];
++        for (unsigned i = 0; i < 3; ++i) pinsIo[i] = tlmm.va[(pins[i] * 0x1000 + 4) / 4];
++        kprintf("NT01_WIFI_PROBE core=%08x phy=%08x ahb=%08x pipe=%08x wlan_en=%08x sw_ctrl=%08x perst=%08x\n",
++                core, phy, ahb, pipe, pinsIo[0], pinsIo[1], pinsIo[2]);
++    }
++    release(tlmm);
++    release(gcc);
++}
++
+ void wifiThread(void *arg, wait_result_t) {
+     thread_set_thread_name(current_thread(), "wifi");
+     publishMac();
+@@ -1695,4 +1819,14 @@
+ extern "C" void sheng_wifi_probe(void) {
++    unsigned nt01Probe = 0;
++    unsigned nt01Runtime = 0;
++    const bool diagnostic = PE_parse_boot_argn("nt01-wifi-probe", &nt01Probe, sizeof(nt01Probe)) && nt01Probe == 1;
++    const bool runtime = PE_parse_boot_argn("nt01-wifi-runtime", &nt01Runtime, sizeof(nt01Runtime)) && nt01Runtime == 1;
++    if (diagnostic || runtime) {
++        thread_t probe = nullptr;
++        if (kernel_thread_start(nt01WifiProbeThread, nullptr, &probe) == KERN_SUCCESS) thread_deallocate(probe);
++        else kprintf("NT01_WIFI_PROBE thread_failed\n");
++        return;
++    }
+     unsigned stage = 0;
+     if (!PE_parse_boot_argn("wifi", &stage, sizeof stage) || stage < 1 || native_wifi_stats[0]) return;
+     // the message rings, before the module's first line

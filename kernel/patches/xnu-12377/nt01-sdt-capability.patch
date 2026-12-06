@@ -1,0 +1,183 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -3372,6 +3372,14 @@
+ #if DEVELOPMENT || DEBUG || CONFIG_DTRACE || CONFIG_CSR_FROM_DT
+ static bool SECURITY_READ_ONLY_LATE(_unsafe_kernel_text_initialized) = false;
+ static bool SECURITY_READ_ONLY_LATE(_unsafe_kernel_text) = false;
++static bool SECURITY_READ_ONLY_LATE(nt01_no_text_capability) = false;
++
++unsigned int nt01_sdt_text_policy(void);
++unsigned int nt01_sdt_text_policy(void)
++{
++ return (_unsafe_kernel_text_initialized ? 1U : 0U) |
++        (_unsafe_kernel_text ? 2U : 0U) | (nt01_no_text_capability ? 4U : 0U);
++}
+ 
+ __mockable bool
+ ml_unsafe_kernel_text(void)
+@@ -3389,12 +3397,24 @@
+ 	DTEntry         entry;
+ 	const void      *value;
+ 	unsigned int    size;
+-	if (SecureDTLookupEntry(0, "/chosen", &entry) == kSuccess &&
+-	    SecureDTGetProperty(entry, "kernel-ctrr-to-be-enabled", &value, &size) == kSuccess &&
+-	    size == sizeof(int)) {
+-		_unsafe_kernel_text_initialized = true;
+-		_unsafe_kernel_text = (0 == *(const int *)value);
+-	}
++ if (SecureDTLookupEntry(0, "/chosen", &entry) != kSuccess) return;
++ if (SecureDTGetProperty(entry, "kernel-ctrr-to-be-enabled", &value, &size) == kSuccess) {
++  if (size == sizeof(int)) {
++   _unsafe_kernel_text_initialized = true;
++   _unsafe_kernel_text = (0 == *(const int *)value);
++  }
++  return;
++ }
++ /* NT01 firmware has no Apple CTRR capability declaration. Keep dynamic
++  * kernel text modification unavailable on this specific board. */
++ static const char target[]="nubia,qvanise";
++ if (SecureDTLookupEntry(0, "/", &entry)==kSuccess &&
++     SecureDTGetProperty(entry, "compatible", &value, &size)==kSuccess &&
++     size>=sizeof(target) && memcmp(value,target,sizeof(target))==0) {
++  _unsafe_kernel_text=false;
++  nt01_no_text_capability=true;
++  _unsafe_kernel_text_initialized=true;
++ }
+ }
+ STARTUP(TUNABLES, STARTUP_RANK_FIRST, ml_unsafe_kernel_text_init);
+ 
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -529,6 +529,33 @@
+  * the guard-tag page, with separate commit words for the two milestones.
+  */
+ static volatile uint32_t *nt01_a3_ramcon;
++void nt01_sdt_observe(unsigned stage,unsigned index,int status);
++static unsigned nt01_sdt_sequence;
++void nt01_sdt_observe(unsigned stage,unsigned index,int status)
++{
++ if (!nt01_a3_ramcon) return;
++ volatile uint32_t *r=nt01_a3_ramcon+0xd80/4;
++ if (stage==20 || stage==21) {
++  if (nt01_sdt_sequence && r[0]==0x53445435U) {
++   r[14]=stage; r[15]=(uint32_t)status;
++   __asm__ volatile("dsb sy" ::: "memory");
++  }
++  return;
++ }
++ if (!nt01_sdt_sequence) {
++  for(unsigned i=0;i<16;++i) r[i]=0;
++ }
++ r[0]=0;
++ __asm__ volatile("dsb sy" ::: "memory");
++ r[1]=nt01_a3_ramcon[0x1f0/4];r[2]=~r[1];r[3]=stage;r[4]|=1U<<(stage-1);r[5]=++nt01_sdt_sequence;
++ r[6]=index;r[7]=(uint32_t)status;
++ if (stage==2) r[8]=(uint32_t)status;
++ if (stage==3) r[9]=(uint32_t)status;
++ if (stage==4) r[10]=(uint32_t)status;
++ if (stage==9) r[11]=(uint32_t)status;
++ if (stage==15) { r[12]=index+1; r[13]=(uint32_t)status; }
++ __asm__ volatile("dsb sy" ::: "memory");r[0]=0x53445435U;__asm__ volatile("dsb sy" ::: "memory");
++}
+ /* Written synchronously by the BSD bootstrap thread and its direct callees. */
+ void
+ nt01_bsd_observe(enum nt01_bsd_stage stage, unsigned detail, int result)
+--- a/bsd/dev/dtrace/sdt.c
++++ b/bsd/dev/dtrace/sdt.c
+@@ -43,6 +43,8 @@
+ 
+ #include <sys/sdt_impl.h>
+ extern int dtrace_kernel_symbol_mode;
++extern void nt01_sdt_observe(unsigned stage,unsigned index,int status);
++extern unsigned int nt01_sdt_text_policy(void);
+ 
+ #include <ptrauth.h>
+ 
+@@ -325,8 +327,10 @@
+ {
+ 	sdt_provider_t *prov;
+ 
+-	if (ddi_create_minor_node(devi, "sdt", S_IFCHR,
+-	    0, DDI_PSEUDO, 0) == DDI_FAILURE) {
++	nt01_sdt_observe(6,0,0);
++	int minor=ddi_create_minor_node(devi, "sdt", S_IFCHR, 0, DDI_PSEUDO, 0);
++	nt01_sdt_observe(7,0,minor);
++	if (minor == DDI_FAILURE) {
+ 		cmn_err(CE_NOTE, "/dev/sdt couldn't create minor node");
+ 		ddi_remove_minor_node(devi, NULL);
+ 		return DDI_FAILURE;
+@@ -337,14 +341,20 @@
+ 	}
+ 
+ 	sdt_probetab_mask = sdt_probetab_size - 1;
++	nt01_sdt_observe(8,0,0);
+ 	sdt_probetab =
+ 	    kmem_zalloc(sdt_probetab_size * sizeof(sdt_probe_t *), KM_SLEEP);
++	nt01_sdt_observe(9,0,sdt_probetab_size);
++	nt01_sdt_observe(10,0,0);
+ 	dtrace_invop_add(sdt_invop);
++	nt01_sdt_observe(11,0,0);
+ 
+ 	for (prov = sdt_providers; prov->sdtp_name != NULL; prov++) {
+-		if (dtrace_register(prov->sdtp_name, prov->sdtp_attr,
+-		    DTRACE_PRIV_KERNEL, NULL,
+-		    &sdt_pops, prov, &prov->sdtp_id) != 0) {
++  unsigned index=(unsigned)(prov-sdt_providers);
++  nt01_sdt_observe(14,index,0);
++  int status=dtrace_register(prov->sdtp_name, prov->sdtp_attr, DTRACE_PRIV_KERNEL, NULL, &sdt_pops, prov, &prov->sdtp_id);
++  nt01_sdt_observe(15,index,status);
++  if (status != 0) {
+ 			cmn_err(CE_WARN, "failed to register sdt provider %s",
+ 			    prov->sdtp_name);
+ 		}
+@@ -688,18 +698,23 @@
+ void
+ sdt_init( void )
+ {
++	nt01_sdt_observe(1,0,0);
+ 	int majdevno = cdevsw_add(SDT_MAJOR, &sdt_cdevsw);
++	nt01_sdt_observe(2,0,majdevno);
+ 
+ 	if (majdevno < 0) {
+ 		printf("sdt_init: failed to allocate a major number!\n");
+ 		return;
+ 	}
+ 
+-	if (dtrace_sdt_probes_restricted()) {
+-		return;
+-	}
+-
+-	sdt_attach((dev_info_t*)(uintptr_t)majdevno);
++ nt01_sdt_observe(3,0,(int)nt01_sdt_text_policy());
++ int restricted=dtrace_sdt_probes_restricted();
++ nt01_sdt_observe(4,0,restricted);
++ if (restricted) { nt01_sdt_observe(17,0,0); return; }
++
++	nt01_sdt_observe(5,0,0);
++	int result=sdt_attach((dev_info_t*)(uintptr_t)majdevno);
++	nt01_sdt_observe(16,0,result);
+ }
+ 
+ #undef SDT_MAJOR
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1252,6 +1252,8 @@
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
+ {
+ #pragma clang diagnostic pop
++	extern void nt01_sdt_observe(unsigned,unsigned,int);
++	nt01_sdt_observe(20,0,(int)reason);
+ 	extern void boot_log_panic_record(const char *, va_list *, unsigned long) __attribute__((weak_import));
+ 	if (&boot_log_panic_record) boot_log_panic_record(panic_format_str, panic_args, panic_caller);
+ 
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -626,6 +626,8 @@
+ 	ss_valid = is_saved_state64(ss);
+ 	arm_saved_state64_t *state = saved_state64(ss);
+ 
++	extern void nt01_sdt_observe(unsigned,unsigned,int);
++	if (ss_valid) nt01_sdt_observe(21,0,(int)(state->esr>>26));
+ 	os_atomic_cmpxchg(&original_faulting_state, NULL, state, seq_cst);
+ 
+ 	// rdar://80659177

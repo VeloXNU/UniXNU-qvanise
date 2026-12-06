@@ -1,0 +1,140 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -351,7 +351,7 @@
+ 	boot_args       *args)
+ {
+ 	extern void nt01_early_marker(unsigned int, unsigned long);
+-	nt01_early_marker(1, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(0, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	unsigned int    maxmem;
+ 	uint32_t        memsize;
+ 	uint64_t        xmaxmem;
+@@ -377,25 +377,39 @@
+ 	reset_vector_vaddr = (vm_offset_t) &LowResetVectorBase;
+ #endif /* APPLEVIRTUALPLATFORM */
+ 
++	nt01_early_marker(1, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	cpu_data_init(&BootCpuData);
++	nt01_early_marker(2, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ #if defined(HAS_APPLE_PAC)
+ 	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
+ 	BootCpuData.rop_key = ml_default_rop_pid();
+ 	BootCpuData.jop_key = ml_default_jop_pid();
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
+-	nt01_early_marker(2, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-	PE_init_platform(FALSE, args); /* Get platform expert set up */
+ 	nt01_early_marker(3, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	nt01_early_marker(4, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(5, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	boot_progress_init();
++	nt01_early_marker(6, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ #if __arm64__
++	nt01_early_marker(7, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	configure_timer_apple_regs();
++	nt01_early_marker(8, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(9, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	wfe_timeout_configure();
++	nt01_early_marker(10, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(11, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	wfe_timeout_init();
++	nt01_early_marker(12, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
++	nt01_early_marker(13, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	configure_misc_apple_boot_args();
++	nt01_early_marker(14, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(15, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	configure_misc_apple_regs(true);
++	nt01_early_marker(16, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ #if HAS_UPSI_FAILURE_INJECTION
+ 	/* UPSI (Universal Panic and Stall Injection) Logic
+@@ -480,9 +494,7 @@
+ 	}
+ #endif
+ 
+-	nt01_early_marker(4, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	ml_parse_cpu_topology();
+-	nt01_early_marker(5, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 
+ 	boot_cpu_id = ml_get_boot_cpu_number();
+@@ -594,9 +606,7 @@
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	boot_progress_stage("arm_vm_init enter");
+-	nt01_early_marker(6, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	arm_vm_init(xmaxmem, args);
+-	nt01_early_marker(7, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+ 	if (debug_boot_arg) {
+@@ -665,9 +675,7 @@
+ 
+ 	cpu_machine_idle_init(TRUE);
+ 
+-	nt01_early_marker(9, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	PE_init_platform(TRUE, &BootCpuData);
+-	nt01_early_marker(10, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 	/* Initialize the debug infrastructure system-wide and on the local core. */
+ 	pe_arm_debug_init_early(&BootCpuData);
+@@ -717,7 +725,6 @@
+ 	 * against string vulnerabilities
+ 	 */
+ 	__stack_chk_guard &= ~(0xFFULL << 8);
+-	nt01_early_marker(8, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	machine_startup(args);
+ }
+ 
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -445,7 +445,7 @@
+ PE_init_platform(boolean_t vm_initialized, void *args)
+ {
+ 	extern void nt01_early_marker(unsigned int, unsigned long);
+-	nt01_early_marker(16, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(20, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	DTEntry         entry;
+ 	unsigned int    size;
+ 	void * const    *prop;
+@@ -476,17 +476,17 @@
+ 		 * so the console can be found and the right I/O space
+ 		 * can be used..
+ 		 */
+-	nt01_early_marker(17, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
+-	nt01_early_marker(18, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-	nt01_early_marker(19, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(21, (unsigned long)(uintptr_t)__builtin_return_address(0));
++		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
++	nt01_early_marker(22, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(23, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 		pe_identify_machine(boot_args_ptr);
+-	nt01_early_marker(20, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(24, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	} else {
+ 		pe_arm_init_interrupts(args);
+ 	}
+ 
+-	nt01_early_marker(21, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(25, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	if (!vm_initialized) {
+ 		if (kSuccess == (SecureDTFindEntry("name", "device-tree", &entry))) {
+ 			pe_init_fill_buffer_from_property(entry, "target-type", gTargetTypeBuffer, sizeof(gTargetTypeBuffer));
+@@ -555,10 +555,10 @@
+ 			}
+ 		}
+ #endif /* not XNU_TARGET_OS_XR */
+-	nt01_early_marker(22, (unsigned long)(uintptr_t)__builtin_return_address(0));
+-	nt01_early_marker(23, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(26, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(27, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 		pe_init_debug();
+-	nt01_early_marker(24, (unsigned long)(uintptr_t)__builtin_return_address(0));
++	nt01_early_marker(28, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	}
+ }
+ 

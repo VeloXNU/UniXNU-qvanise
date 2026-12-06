@@ -1,0 +1,22 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -3392,6 +3392,17 @@
+ 	if (SecureDTLookupEntry(0, "/chosen", &entry) == kSuccess &&
+ 	    SecureDTGetProperty(entry, "kernel-ctrr-to-be-enabled", &value, &size) == kSuccess &&
+ 	    size == sizeof(int)) {
+ 		_unsafe_kernel_text_initialized = true;
+ 		_unsafe_kernel_text = (0 == *(const int *)value);
++	} else {
++		/*
++		 * NT01: the ADT /chosen has no kernel-ctrr-to-be-enabled
++		 * property. SM8650 has no CTRR/KTRR, so treat this as a
++		 * non-CTRR platform: kernel text is only protected by the
++		 * page tables, equivalent to iBoot writing 0. Mark it
++		 * initialized so later ml_unsafe_kernel_text() callers do not
++		 * assert on a non-CTRR platform.
++		 */
++		_unsafe_kernel_text_initialized = true;
++		_unsafe_kernel_text = true;
+ 	}
+ }

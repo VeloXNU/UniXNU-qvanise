@@ -1,0 +1,329 @@
+--- /dev/null
++++ b/osfmk/kern/nt01_bsd_progress.h
+@@ -0,0 +1,53 @@
++#ifndef _KERN_NT01_BSD_PROGRESS_H_
++#define _KERN_NT01_BSD_PROGRESS_H_
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum nt01_bsd_stage {
++	NT01_BSD_ENTER = 1,
++	NT01_BSD_EARLY_CALL = 2,
++	NT01_BSD_EARLY_RETURN = 3,
++	NT01_BSD_AUTOCONF_CALL = 4,
++	NT01_BSD_KMINIT_CALL = 5,
++	NT01_BSD_KMINIT_RETURN = 6,
++	NT01_BSD_PSEUDO_CALL = 7,
++	NT01_BSD_PSEUDO_RETURN = 8,
++	NT01_BSD_IOKIT_CALL = 9,
++	NT01_BSD_PUBLISH_CALL = 10,
++	NT01_BSD_PUBLISH_RETURN = 11,
++	NT01_BSD_IOKIT_RETURN = 12,
++	NT01_BSD_DISPLAY_CALL = 13,
++	NT01_BSD_DISPLAY_RETURN = 14,
++	NT01_BSD_AUTOCONF_RETURN = 15,
++	NT01_BSD_NET_CALL = 16,
++	NT01_BSD_NET_RETURN = 17,
++	NT01_BSD_INITTODR_CALL = 18,
++	NT01_BSD_INITTODR_RETURN = 19,
++	NT01_BSD_SETCONF_CALL = 20,
++	NT01_BSD_IOFIND_CALL = 21,
++	NT01_BSD_IOBSD_WAIT = 22,
++	NT01_BSD_IOBSD_MATCH = 23,
++	NT01_BSD_ROOT_WAIT = 24,
++	NT01_BSD_ROOT_MATCH = 25,
++	NT01_BSD_IOFIND_RETURN = 26,
++	NT01_BSD_SETCONF_RETURN = 27,
++};
++enum nt01_bsd_operation {
++	NT01_BSD_OP_BSD_BUFFERINIT = 1,
++	NT01_BSD_OP_SHENG_PMGR_RUN = 2,
++	NT01_BSD_OP_IOKITINITIALIZETIME = 3,
++	NT01_BSD_OP_VFSINIT = 4,
++	NT01_BSD_OP_NATIVE_SOURCE_STORAGE_START = 5,
++	NT01_BSD_OP_NATIVE_APFS_LOAD_PROBE = 6,
++	NT01_BSD_OP_NATIVE_MOBILE_GRAPHICS_LOAD_PROBE = 7,
++	NT01_BSD_OP_NATIVE_IOGPU_LOAD_PROBE = 8,
++	NT01_BSD_OP_MEMORYSTATUS_INIT = 9,
++};
++void nt01_bsd_observe(enum nt01_bsd_stage stage, unsigned detail, int result);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++#include <kern/nt01_bsd_progress.h>
+ extern void boot_log_checkpoint(const char *) __attribute__((weak_import));
+ #define startup_checkpoint(x) do { if (&boot_log_checkpoint) boot_log_checkpoint(x); } while (0)
+ /*
+@@ -528,6 +529,49 @@
+  * the guard-tag page, with separate commit words for the two milestones.
+  */
+ static volatile uint32_t *nt01_a3_ramcon;
++/* Written synchronously by the BSD bootstrap thread and its direct callees. */
++void
++nt01_bsd_observe(enum nt01_bsd_stage stage, unsigned detail, int result)
++{
++	static uint32_t seen, seq, wait_count;
++	if (!nt01_a3_ramcon) {
++		return;
++	}
++	volatile uint32_t *record = nt01_a3_ramcon + 0xdc0 / sizeof(uint32_t);
++	uint32_t tag = nt01_a3_ramcon[0x1f0 / sizeof(uint32_t)];
++	record[0] = 0;
++	__asm__ volatile("dsb sy" ::: "memory");
++	if (!seq) {
++		for (unsigned i = 8; i < 16; i++) {
++			record[i] = 0;
++		}
++	}
++	seen |= 1U << (stage - 1);
++	record[1] = tag;
++	record[2] = ~tag;
++	record[3] = stage;
++	record[4] = seen;
++	record[5] = detail;
++	record[6] = (uint32_t)result;
++	record[7] = ++seq;
++	if (stage == NT01_BSD_IOKIT_RETURN) {
++		record[8] = (uint32_t)result;
++	} else if (stage == NT01_BSD_AUTOCONF_RETURN) {
++		record[9] = (uint32_t)result;
++	} else if (stage == NT01_BSD_IOFIND_RETURN) {
++		record[10] = (uint32_t)result;
++	} else if (stage == NT01_BSD_ROOT_WAIT) {
++		record[11] = ++wait_count;
++	} else if (stage == NT01_BSD_IOBSD_MATCH) {
++		record[12] = detail;
++	} else if (stage == NT01_BSD_ROOT_MATCH) {
++		record[13] = detail;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	record[0] = 0x41354542U; /* A5EB */
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
+ 
+ static void
+ nt01_a3_checkpoint(unsigned int slot, uint32_t magic)
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1,4 +1,5 @@
+ #include <kern/boot_progress.h>
++#include <kern/nt01_bsd_progress.h>
+ /*
+  * Copyright (c) 2000-2021 Apple Inc. All rights reserved.
+  *
+@@ -572,6 +573,7 @@
+ bsd_init(void)
+ {
+ 	nt01_a3_bsd_checkpoint();
++	nt01_bsd_observe(NT01_BSD_ENTER, 0, 0);
+ 	boot_progress_stage("bsd_init enter");
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;
+@@ -780,12 +782,16 @@
+ 	 *		the kernel task.
+ 	 */
+ 	bsd_init_kprintf("calling bsd_bufferinit\n");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_BSD_BUFFERINIT, 0);
+ 	bsd_bufferinit();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_BSD_BUFFERINIT, 0);
+ 
+ #if defined(XNU_SHENG_PMGR) && XNU_SHENG_PMGR
+ 	extern void sheng_pmgr_run(void);
+ 	boot_progress_stage("original PMGR nub start");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_SHENG_PMGR_RUN, 0);
+ 	sheng_pmgr_run();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_SHENG_PMGR_RUN, 0);
+ 	boot_progress_stage("original PMGR nub returned");
+ #endif
+ 
+@@ -793,18 +799,27 @@
+ 	 * Initialize the calendar.
+ 	 */
+ 	bsd_init_kprintf("calling IOKitInitializeTime\n");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_IOKITINITIALIZETIME, 0);
+ 	IOKitInitializeTime();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_IOKITINITIALIZETIME, 0);
+ 
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_VFSINIT, 0);
+ 	vfsinit();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_VFSINIT, 0);
+ 	/* Optional source storage runtime registers after the IOKit bootstrap. */
+ 	extern void native_source_storage_start(void) __attribute__((weak_import));
+-	if (&native_source_storage_start)
++	if (&native_source_storage_start) {
++		nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_NATIVE_SOURCE_STORAGE_START, 0);
+ 		native_source_storage_start();
++		nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_NATIVE_SOURCE_STORAGE_START, 0);
++	}
+ #if DEVELOPMENT || DEBUG
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-load");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_NATIVE_APFS_LOAD_PROBE, 0);
+ 	native_apfs_load_probe();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_NATIVE_APFS_LOAD_PROBE, 0);
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-ready");
+ 	{
+ 		/* With log=1, let the UFS log writer start first, so a failure in the display path below is logged. */
+@@ -817,10 +832,14 @@
+ 		}
+ 	}
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-mobile-graphics-load");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_NATIVE_MOBILE_GRAPHICS_LOAD_PROBE, 0);
+ 	native_mobile_graphics_load_probe();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_NATIVE_MOBILE_GRAPHICS_LOAD_PROBE, 0);
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-mobile-graphics-ready");
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-iogpu-load");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_NATIVE_IOGPU_LOAD_PROBE, 0);
+ 	native_iogpu_load_probe();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_NATIVE_IOGPU_LOAD_PROBE, 0);
+ 	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-iogpu-ready");
+ #if defined(XNU_ADRENO_FIRMWARE_PROBE) && XNU_ADRENO_FIRMWARE_PROBE
+ 	extern void native_adreno_firmware_probe(void);
+@@ -942,7 +961,9 @@
+ #if CONFIG_MEMORYSTATUS
+ 	/* Initialize kernel memory status notifications */
+ 	bsd_init_kprintf("calling memorystatus_init\n");
++	nt01_bsd_observe(NT01_BSD_EARLY_CALL, NT01_BSD_OP_MEMORYSTATUS_INIT, 0);
+ 	memorystatus_init();
++	nt01_bsd_observe(NT01_BSD_EARLY_RETURN, NT01_BSD_OP_MEMORYSTATUS_INIT, 0);
+ 
+ 	/* Fixup memorystatus fields of the kernel process (only for logging purposes) */
+ 	kernproc->p_memstat_state |= P_MEMSTAT_INTERNAL;
+@@ -963,7 +984,11 @@
+ #endif
+ 
+ 	bsd_init_kprintf("calling bsd_autoconf\n");
+-	bsd_autoconf();
++	nt01_bsd_observe(NT01_BSD_AUTOCONF_CALL, 0, 0);
++	{
++		kern_return_t nt01_result = bsd_autoconf();
++		nt01_bsd_observe(NT01_BSD_AUTOCONF_RETURN, 0, nt01_result);
++	}
+ 
+ #if CONFIG_DTRACE
+ 	dtrace_postinit();
+@@ -1038,11 +1063,15 @@
+ 	 * the clients that are waiting for the networking stack to be usable.
+ 	 */
+ 	bsd_init_kprintf("calling net_init_run\n");
++	nt01_bsd_observe(NT01_BSD_NET_CALL, 0, 0);
+ 	net_init_run();
++	nt01_bsd_observe(NT01_BSD_NET_RETURN, 0, 0);
+ #endif /* NETWORKING */
+ 
+ 	bsd_init_kprintf("calling inittodr\n");
++	nt01_bsd_observe(NT01_BSD_INITTODR_CALL, 0, 0);
+ 	inittodr(0);
++	nt01_bsd_observe(NT01_BSD_INITTODR_RETURN, 0, 0);
+ 
+ 	/* Mount the root file system. */
+ 	while (TRUE) {
+@@ -1051,7 +1080,9 @@
+ 		nt01_root.attempts++;
+ 		nt01_vfs_observe(&nt01_root, NT01_VFS_SELECT);
+ 		bsd_init_kprintf("calling setconf\n");
++		nt01_bsd_observe(NT01_BSD_SETCONF_CALL, 0, 0);
+ 		setconf();
++		nt01_bsd_observe(NT01_BSD_SETCONF_RETURN, 0, 0);
+ #if CONFIG_NETBOOT
+ 		netboot = (mountroot == netboot_mountroot);
+ #endif
+@@ -1375,7 +1406,9 @@
+ bsd_autoconf(void)
+ {
+ 	kprintf("bsd_autoconf: calling kminit\n");
++	nt01_bsd_observe(NT01_BSD_KMINIT_CALL, 0, 0);
+ 	kminit();
++	nt01_bsd_observe(NT01_BSD_KMINIT_RETURN, 0, 0);
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
+@@ -1384,17 +1417,23 @@
+ 		struct pseudo_init *pi;
+ 
+ 		for (pi = pseudo_inits; pi->ps_func; pi++) {
++			nt01_bsd_observe(NT01_BSD_PSEUDO_CALL, (unsigned)(pi - pseudo_inits), 0);
+ 			(*pi->ps_func)(pi->ps_count);
+-		}
+-	}
+-
++			nt01_bsd_observe(NT01_BSD_PSEUDO_RETURN, (unsigned)(pi - pseudo_inits), 0);
++		}
++	}
++
++	nt01_bsd_observe(NT01_BSD_IOKIT_CALL, 0, 0);
+ 	kern_return_t result = IOKitBSDInit();
++	nt01_bsd_observe(NT01_BSD_IOKIT_RETURN, 0, result);
+ #if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_LEGACY_DISPLAY) && XNU_NATIVE_LEGACY_DISPLAY
+ 	/* The original IOSurface personality requires the genuine IOBSD resource.
+ 	 * The default-off framebuffer instrument may start only after publication.
+ 	 */
+ 	extern void native_legacy_display_late_probe(void);
++	nt01_bsd_observe(NT01_BSD_DISPLAY_CALL, 0, 0);
+ 	native_legacy_display_late_probe();
++	nt01_bsd_observe(NT01_BSD_DISPLAY_RETURN, 0, 0);
+ #endif
+ 	return result;
+ }
+@@ -1408,7 +1447,9 @@
+ 	u_int32_t       flags;
+ 	kern_return_t   err;
+ 
++	nt01_bsd_observe(NT01_BSD_IOFIND_CALL, 0, 0);
+ 	err = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);
++	nt01_bsd_observe(NT01_BSD_IOFIND_RETURN, 0, err);
+ 	if (err) {
+ 		printf("setconf: IOFindBSDRoot returned an error (%d);"
+ 		    "setting rootdevice to 'sd0a'.\n", err);     /* XXX DEBUG TEMP */
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -55,6 +55,7 @@
+ #include <kdp/sk_core.h>
+ #include <pexpert/device_tree.h>
+ #include <kern/startup.h>
++#include <kern/nt01_bsd_progress.h>
+ 
+ // how long to wait for matching root device, secs
+ #if DEBUG
+@@ -116,7 +117,9 @@
+ kern_return_t
+ IOKitBSDInit( void )
+ {
++	nt01_bsd_observe(NT01_BSD_PUBLISH_CALL, 0, 0);
+ 	IOService::publishResource("IOBSD");
++	nt01_bsd_observe(NT01_BSD_PUBLISH_RETURN, 0, 0);
+ 
+ #if IOPOLLED_COREFILE
+ 	corefile_open_call = thread_call_allocate_with_options(IOOpenPolledCoreFile, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+@@ -771,7 +774,10 @@
+ 	assert(matching);
+ 	matching->setObject(gIOResourceMatchedKey, gIOBSDKey);
+ 
+-	if ((service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale))) {
++	nt01_bsd_observe(NT01_BSD_IOBSD_WAIT, 0, 0);
++	service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale);
++	nt01_bsd_observe(NT01_BSD_IOBSD_MATCH, service != NULL, 0);
++	if (service) {
+ 		OSSafeReleaseNULL(service);
+ 	} else {
+ 		IOLog("!BSD\n");
+@@ -972,7 +978,9 @@
+ 		t.tv_sec = ROOTDEVICETIMEOUT;
+ 		t.tv_nsec = 0;
+ 		matching->retain();
++		nt01_bsd_observe(NT01_BSD_ROOT_WAIT, 0, 0);
+ 		service = IOService::waitForService( matching, &t );
++		nt01_bsd_observe(NT01_BSD_ROOT_MATCH, service != NULL, 0);
+ 		if ((-1 != wdt) && (!service || (mountAttempts == 10))) {
+ #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
+ 			PE_display_icon( 0, "noroot");

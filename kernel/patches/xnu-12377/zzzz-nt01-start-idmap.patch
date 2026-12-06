@@ -1,0 +1,53 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -838,11 +838,11 @@
+ 	MSR_SCTLR_EL1_X0
+ 	NT01_FINE 0xD7F8034c, 0x4e54321d
+ 	isb		sy
+-	NT01_KVA 0x350, 0x4e54321e
++	NT01_FINE 0xD7F80350, 0x4e54321e
+ 	nop
+ 	nop
+ 	nop
+-	NT01_KVA 0x354, 0x4e54321f
++	NT01_FINE 0xD7F80354, 0x4e54321f
+ 	NT01_FINE 0xD7F8032c, 0x4e543218
+ 
+ #if !VMAPPLE
+@@ -850,6 +850,7 @@
+ 	cmp		x0, x1
+ 	bne		.
+ #endif /* !VMAPPLE */
++	NT01_FINE 0xD7F80358, 0x4e543220
+ 
+ #if (!CONFIG_KERNEL_INTEGRITY || (CONFIG_KERNEL_INTEGRITY && !defined(KERNEL_INTEGRITY_WT)))
+ 	/* Watchtower
+@@ -861,6 +862,7 @@
+ 	// Enable NEON
+ 	mov		x0, #(CPACR_FPEN_ENABLE)
+ 	msr		CPACR_EL1, x0
++	NT01_FINE 0xD7F8035c, 0x4e543221
+ #endif
+ 
+ 	// Clear thread pointer
+@@ -909,7 +911,7 @@
+ 	mov	lr, x21
+ #endif
+ 
+-	NT01_KVA 0x358, 0x4e543220
++	NT01_FINE 0xD7F80360, 0x4e543222
+ 	// Return to arm_init()
+ 	ret
+ 	NT01_FINE 0xD7F80330, 0x4e543219
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1193,8 +1193,7 @@
+ void
+ nt01_early_marker(unsigned int index, unsigned long pc)
+ {
+-	extern vm_offset_t ml_static_ptovirt(vm_offset_t);
+-	volatile uint64_t *slot = (volatile uint64_t *)(uintptr_t)ml_static_ptovirt((vm_offset_t)(0xD7F80400ULL + (uint64_t)index * 32));
++	volatile uint64_t *slot = (volatile uint64_t *)(uintptr_t)(0xD7F80400ULL + (uint64_t)index * 32);
+ 	uint64_t ticks;
+ 	__asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+ 	slot[0] = 0x4e543301ULL;

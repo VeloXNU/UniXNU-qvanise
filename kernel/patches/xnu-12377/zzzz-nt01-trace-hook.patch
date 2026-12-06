@@ -1,0 +1,58 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1204,6 +1204,55 @@
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
++
++/* NT01 debug-only function-call tracer.  Early files are built with
++ * -finstrument-functions; this hook (compiled without it) writes a 32-byte
++ * record to the identity-mapped RAMCON window:
++ *   [tag=0x4e543401/0x4e543402][depth][function][caller]
++ * ring base 0xD7F80600, 192 records; counters at 0xD7F80500. */
++#define NT01_TRACE_RING 0xD7F80600ULL
++#define NT01_TRACE_META 0xD7F80500ULL
++#define NT01_TRACE_COUNT 192ULL
++static uint64_t nt01_trace_depth;
++__attribute__((no_instrument_function))
++static void
++nt01_trace_record(uint64_t tag, void *fn, void *caller)
++{
++	volatile uint64_t *meta = (volatile uint64_t *)(uintptr_t)NT01_TRACE_META;
++	uint64_t idx = meta[1] % NT01_TRACE_COUNT;
++	volatile uint64_t *slot = (volatile uint64_t *)(uintptr_t)(NT01_TRACE_RING + idx * 32);
++	slot[0] = tag;
++	slot[1] = nt01_trace_depth;
++	slot[2] = (uint64_t)(uintptr_t)fn;
++	slot[3] = (uint64_t)(uintptr_t)caller;
++	meta[0] = meta[0] + 1;
++	meta[1] = idx + 1;
++	meta[2] = (uint64_t)(uintptr_t)fn;
++	meta[3] = (uint64_t)(uintptr_t)caller;
++	meta[4] = nt01_trace_depth;
++	if (idx + 1 >= NT01_TRACE_COUNT) {
++		meta[5] = 1;
++	}
++	__asm__ volatile("dc civac, %0" :: "r"((uintptr_t)slot) : "memory");
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++__attribute__((no_instrument_function))
++void
++__cyg_profile_func_enter(void *fn, void *caller)
++{
++	nt01_trace_depth++;
++	nt01_trace_record(0x4e543401ULL, fn, caller);
++}
++__attribute__((no_instrument_function))
++void
++__cyg_profile_func_exit(void *fn, void *caller)
++{
++	nt01_trace_record(0x4e543402ULL, fn, caller);
++	if (nt01_trace_depth) {
++		nt01_trace_depth--;
++	}
++}
++
+ #undef panic
+ void
+ panic(const char *str, ...)

@@ -1,0 +1,43 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -39,6 +39,7 @@
+ #include <kern/timer_queue.h>
+ #include <kern/processor.h>
+ #include <kern/startup.h>
++#include <kern/kalloc.h>
+ #include <kern/debug.h>
+ #include <kern/monotonic.h>
+ #include <prng/random.h>
+@@ -305,12 +306,31 @@
+ 	vm_kernel_slide = slide;
+ }
+ 
++extern const char *nt01_bootargs_expand_early(const char *raw);
++extern void nt01_bootargs_get_stats(int *status, uint32_t *wire_len, uint32_t *exp_len);
++extern void nt01_bootargs_install_persistent(char *buf);
++
+ void arm_static_if_init(boot_args *args);
+ MARK_AS_FIXUP_TEXT void
+ arm_static_if_init(boot_args *args)
+ {
+-	static_if_init(args->CommandLine);
++	static_if_init(nt01_bootargs_expand_early(args->CommandLine));
+ }
++
++__startup_func
++static void
++nt01_bootargs_persist_startup(void)
++{
++	int status = 0;
++	uint32_t wire_len = 0, exp_len = 0;
++
++	nt01_bootargs_get_stats(&status, &wire_len, &exp_len);
++	if (status == 1 && exp_len > 0u && exp_len < 4096u) {
++		char *perm = kalloc_data(exp_len + 1u, Z_WAITOK | Z_NOFAIL);
++		nt01_bootargs_install_persistent(perm);
++	}
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, nt01_bootargs_persist_startup);
+ 
+ void
+ arm_auxkc_init(void *mh, void *base)

@@ -1,0 +1,168 @@
+diff --git a/kernel/QcomUsbControl.h b/kernel/QcomUsbControl.h
+index 2571925..1fc8838 100644
+--- a/kernel/QcomUsbControl.h
++++ b/kernel/QcomUsbControl.h
+@@ -8,6 +8,7 @@
+ 
+ #include <stddef.h>
+ #include <stdint.h>
++#include "Nt01UsbTouch.h"
+ 
+ /* The newline is part of the 128-byte request-frame ceiling. */
+ #define SXNU_CONTROL_FRAME_BYTES 128u
+@@ -25,7 +26,9 @@ enum sxnu_control_verb {
+     SXNU_CONTROL_VERB_STATUS,
+     SXNU_CONTROL_VERB_REBOOT,
+     SXNU_CONTROL_VERB_SCREENSHOT,
+-    SXNU_CONTROL_VERB_SHOTNEXT
++    SXNU_CONTROL_VERB_SHOTNEXT,
++    SXNU_CONTROL_VERB_TOUCH,
++    SXNU_CONTROL_VERB_PHASE
+ };
+ 
+ struct sxnu_control_frame {
+@@ -33,6 +36,8 @@ struct sxnu_control_frame {
+     uint32_t seq;
+     uint32_t crc;
+     enum sxnu_control_verb verb;
++    struct Nt01UsbTouch touch;
++    char phase_name[NT01_USB_PHASE_MAX];
+ };
+ 
+ struct sxnu_control_parser {
+@@ -128,6 +133,8 @@ sxnu_control_verb_name(enum sxnu_control_verb verb)
+     case SXNU_CONTROL_VERB_REBOOT: return "REBOOT";
+     case SXNU_CONTROL_VERB_SCREENSHOT: return "SCREENSHOT";
+     case SXNU_CONTROL_VERB_SHOTNEXT: return "SHOTNEXT";
++    case SXNU_CONTROL_VERB_TOUCH: return "TOUCH";
++    case SXNU_CONTROL_VERB_PHASE: return "PHASE";
+     default: return "";
+     }
+ }
+@@ -206,6 +213,32 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
+     if (cursor == verb_start || cursor >= bytes) return 0;
+     verb_bytes = cursor - verb_start;
+     verb = sxnu_control_parse_verb(p + verb_start, verb_bytes);
++    struct Nt01UsbTouch touch = {0, 0, 0, 0, 0};
++    char phase_name[NT01_USB_PHASE_MAX];
++    for (size_t i = 0; i < NT01_USB_PHASE_MAX; ++i) phase_name[i] = '\0';
++    const uint8_t *token = p + verb_start;
++    if (verb_bytes == 26u && token[0] == 'T' && token[1] == 'O' &&
++        token[2] == 'U' && token[3] == 'C' && token[4] == 'H' && token[5] == ':') {
++        uint16_t *coordinates[] = {&touch.x0, &touch.y0, &touch.x1, &touch.y1, &touch.frames};
++        for (size_t i = 0; i < sizeof(coordinates) / sizeof(coordinates[0]); ++i) {
++            uint64_t value;
++            if (!sxnu_control_parse_hex(token + 6u + i * 4u, 4u, &value))
++                return 0;
++            *coordinates[i] = (uint16_t)value;
++        }
++        if (!nt01_usb_touch_valid(&touch)) return 0;
++        verb = SXNU_CONTROL_VERB_TOUCH;
++    } else if (verb_bytes >= 7u && verb_bytes < 6u + NT01_USB_PHASE_MAX &&
++               token[0] == 'P' && token[1] == 'H' && token[2] == 'A' &&
++               token[3] == 'S' && token[4] == 'E' && token[5] == ':') {
++        size_t n = verb_bytes - 6u;
++        for (size_t i = 0; i < n; ++i) {
++            if (!nt01_usb_phase_char_valid(token[6u + i])) return 0;
++            phase_name[i] = (char)token[6u + i];
++        }
++        phase_name[n] = '\0';
++        verb = SXNU_CONTROL_VERB_PHASE;
++    }
+     if (verb == SXNU_CONTROL_VERB_INVALID) return 0;
+     cursor++;
+     crc_start = cursor;
+@@ -217,6 +250,8 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
+     frame->seq = (uint32_t)seq;
+     frame->crc = (uint32_t)crc;
+     frame->verb = verb;
++    frame->touch = touch;
++    for (size_t i = 0; i < NT01_USB_PHASE_MAX; ++i) frame->phase_name[i] = phase_name[i];
+     return 1;
+ }
+ 
+@@ -239,7 +274,7 @@ sxnu_control_accept(const struct sxnu_control_state *state,
+ {
+     if (!state || !frame) return SXNU_CONTROL_VERB_INVALID;
+     if (frame->verb < SXNU_CONTROL_VERB_HELLO ||
+-        frame->verb > SXNU_CONTROL_VERB_SHOTNEXT) return SXNU_CONTROL_VERB_INVALID;
++        frame->verb > SXNU_CONTROL_VERB_PHASE) return SXNU_CONTROL_VERB_INVALID;
+     if (frame->verb == SXNU_CONTROL_VERB_HELLO)
+         return frame->session == 0 && frame->seq == 0 ?
+                SXNU_CONTROL_VERB_HELLO : SXNU_CONTROL_VERB_INVALID;
+@@ -255,7 +290,7 @@ sxnu_control_commit(struct sxnu_control_state *state,
+                     enum sxnu_control_verb accepted)
+ {
+     if (!state || !frame || accepted < SXNU_CONTROL_VERB_HELLO ||
+-        accepted > SXNU_CONTROL_VERB_SHOTNEXT || frame->verb != accepted) return 0;
++        accepted > SXNU_CONTROL_VERB_PHASE || frame->verb != accepted) return 0;
+     if (accepted == SXNU_CONTROL_VERB_HELLO)
+         return frame->session == 0 && frame->seq == 0;
+     if (!state->session || frame->seq == 0 || frame->session != state->session ||
+diff --git a/kernel/QcomXnuUsbDebug.c b/kernel/QcomXnuUsbDebug.c
+index 88984e6..13e3723 100644
+--- a/kernel/QcomXnuUsbDebug.c
++++ b/kernel/QcomXnuUsbDebug.c
+@@ -1243,6 +1243,11 @@ static size_t control_reply_reboot(char *reply, size_t capacity,
+         !sxnu_control_writer_text(&writer, reason)) return 0;
+     return sxnu_control_reply_finish(&writer);
+ }
++extern int nt01_usb_touch_reserve(const struct Nt01UsbTouch *);
++extern void nt01_usb_touch_finish(int);
++extern int nt01_usb_phase_reserve(const char *);
++extern void nt01_usb_phase_finish(int);
++
+ static void control_handle_frame(const struct sxnu_control_frame *frame,
+                                  const struct qcom_usb_debug_status *status,
+                                  uint32_t generation)
+@@ -1252,6 +1257,8 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     size_t reply_bytes = 0;
+     int queued = 0;
+     int reboot_accepted = 0;
++    int touch_reserved = 0;
++    int phase_reserved = 0;
+     size_t shot_bytes = 0;
+ 
+     if (accepted == SXNU_CONTROL_VERB_INVALID) {
+@@ -1268,6 +1275,20 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     case SXNU_CONTROL_VERB_STATUS:
+         reply_bytes = control_reply_status(reply, sizeof(reply), frame, status);
+         break;
++    case SXNU_CONTROL_VERB_TOUCH: {
++        const int reservation = nt01_usb_touch_reserve(&frame->touch);
++        touch_reserved = reservation > 0;
++        reply_bytes = control_reply_reboot(reply, sizeof(reply), frame,
++            touch_reserved ? "OK" : "ERR", touch_reserved ? "queued" : reservation < 0 ? "unavailable" : "busy");
++        break;
++    }
++    case SXNU_CONTROL_VERB_PHASE: {
++        const int reservation = nt01_usb_phase_reserve(frame->phase_name);
++        phase_reserved = reservation > 0;
++        reply_bytes = control_reply_reboot(reply, sizeof(reply), frame,
++            phase_reserved ? "OK" : "ERR", phase_reserved ? "queued" : reservation < 0 ? "unavailable" : "busy");
++        break;
++    }
+ #if QUD_ENABLE_SCREENSHOT
+     case SXNU_CONTROL_VERB_SCREENSHOT: {
+         struct qcom_usb_screenshot_info info;
+@@ -1350,14 +1371,20 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+         return;
+     }
+     if (!reply_bytes) {
++        if (touch_reserved) nt01_usb_touch_finish(0);
++        if (phase_reserved) nt01_usb_phase_finish(0);
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         return;
+     }
+     queued = control_reply_queue(reply, reply_bytes) == reply_bytes;
+     if (!queued || !sxnu_control_commit(&usb_control_context.state, frame, accepted)) {
++        if (touch_reserved) nt01_usb_touch_finish(0);
++        if (phase_reserved) nt01_usb_phase_finish(0);
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         return;
+     }
++    if (touch_reserved) nt01_usb_touch_finish(1);
++    if (phase_reserved) nt01_usb_phase_finish(1);
+ #if QUD_ENABLE_SCREENSHOT
+     if (shot_bytes) (void)qcom_usb_shot_commit(shot_bytes);
+ #endif

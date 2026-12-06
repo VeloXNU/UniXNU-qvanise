@@ -1,0 +1,26 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -809,6 +809,23 @@
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++	/* NT01 debug-only: map the 0xD7E00000 2MiB RAMCON marker block
++	 * identity into the bootstrap L2, WT so EDL can observe post-MMU writes. */
++	movz	x1, #3
++	lsl	x1, x1, #3
++	ldr	x2, [x25, x1]
++	lsr	x2, x2, #12
++	lsl	x2, x2, #12
++	cbz	x2, 9901f
++	movz	x1, #0xbf
++	lsl	x1, x1, #3
++	movz	x17, #0xd7e0, lsl #16
++	mov	x3, #0x609
++	orr	x17, x17, x3
++	str	x17, [x2, x1]
++	dc	civac, x2
++	dsb	sy
++9901:
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0

@@ -1,0 +1,198 @@
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -3,6 +3,15 @@
+ #define XNU_BOOT_PROGRESS_H
+ #include <stdint.h>
+ void nt01_a3_bsd_checkpoint(void);
++enum nt01_pid1_stage {
++  NT01_P1_CREATED=1, NT01_P1_RUNNING, NT01_P1_PATH, NT01_P1_ACTIVATED,
++  NT01_P1_SIGNATURE, NT01_P1_RELEASE, NT01_P1_EXEC_RETURN, NT01_P1_RETURN_PATH,
++  NT01_P1_FROM_EL0, NT01_P1_USER_SVC
++};
++extern uint64_t nt01_pid1_watch;
++void nt01_pid1_record(unsigned, uint64_t, uint32_t, uint64_t);
++int nt01_pid1_release_path(uint64_t);
++void nt01_pid1_user_event(uint64_t, uint32_t, uint64_t, int);
+ enum nt01_vfs_stage {
+     NT01_VFS_SELECT = 1, NT01_VFS_ENTER, NT01_VFS_RETURN, NT01_VFS_VNODE,
+     NT01_VFS_PUBLISHED, NT01_VFS_AUTH_ENTER, NT01_VFS_AUTH_RETURN, NT01_VFS_POLICY_END
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -529,6 +529,53 @@
+  * the guard-tag page, with separate commit words for the two milestones.
+  */
+ static volatile uint32_t *nt01_a3_ramcon;
++// One 32-byte slot per event. Call sites only report already-computed values.
++static uint64_t nt01_pid1_bootstrap_tid;
++uint64_t nt01_pid1_watch;
++static unsigned nt01_pid1_path, nt01_pid1_attempts, nt01_pid1_seen_paths;
++static unsigned nt01_pid1_user_seen;
++
++int nt01_pid1_release_path(uint64_t tid)
++{
++  return tid && tid == nt01_pid1_bootstrap_tid && nt01_pid1_path == 1;
++}
++void nt01_pid1_record(unsigned stage, uint64_t tid, uint32_t detail, uint64_t value)
++{
++  if (!nt01_a3_ramcon || !tid || stage < 1 || stage > NT01_P1_USER_SVC) return;
++  if (stage == NT01_P1_CREATED) {
++    if (detail != 1) return;
++    nt01_pid1_bootstrap_tid = tid;
++  }
++  if (stage == NT01_P1_RUNNING && (detail != 1 || tid != nt01_pid1_bootstrap_tid)) return;
++  if (stage == NT01_P1_PATH) {
++    if (tid != nt01_pid1_bootstrap_tid || detail < 1 || detail > 4) return;
++    nt01_pid1_path = detail;
++    nt01_pid1_seen_paths |= 1U << detail;
++    value = ((uint64_t)++nt01_pid1_attempts << 32) | nt01_pid1_seen_paths;
++  }
++  volatile uint64_t *r=(volatile uint64_t *)(nt01_a3_ramcon+0xb00/4)+(stage-1)*4;
++  uint32_t tag=nt01_a3_ramcon[0x1f0/4];
++  r[0]=0; __asm__ volatile("dsb sy" ::: "memory");
++  r[1]=((uint64_t)detail<<32) | (uint32_t)~tag;
++  r[2]=tid; r[3]=value;
++  __asm__ volatile("dsb sy" ::: "memory");
++  r[0]=((uint64_t)(0x50310000U+stage)<<32)|tag;
++  __asm__ volatile("dsb sy" ::: "memory");
++  if (stage==NT01_P1_RELEASE && detail==0 && (value&1))
++    __atomic_store_n(&nt01_pid1_watch,tid,__ATOMIC_RELEASE);
++}
++void nt01_pid1_user_event(uint64_t tid, uint32_t detail, uint64_t pc, int svc)
++{
++  if (!tid || tid!=__atomic_load_n(&nt01_pid1_watch,__ATOMIC_ACQUIRE)) return;
++  unsigned mask=svc ? 3U : 1U;
++  unsigned old=__atomic_fetch_or(&nt01_pid1_user_seen,mask,__ATOMIC_RELAXED);
++  if (!(old&1)) nt01_pid1_record(NT01_P1_FROM_EL0,tid,detail,pc);
++  if (svc && !(old&2)) {
++    nt01_pid1_record(NT01_P1_USER_SVC,tid,detail,pc);
++    __atomic_store_n(&nt01_pid1_watch,0,__ATOMIC_RELEASE);
++  }
++}
++
+ void nt01_sdt_observe(unsigned stage,unsigned index,int status);
+ static unsigned nt01_sdt_sequence;
+ void nt01_sdt_observe(unsigned stage,unsigned index,int status)
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1370,6 +1370,7 @@
+ {
+ 	proc_t p = current_proc();
+ 
++	nt01_pid1_record(NT01_P1_RUNNING,thread_tid(current_thread()),proc_pid(p),0);
+ 	bsd_init_checkpoint("pid1: process_name enter");
+ 	process_name("init", p);
+ 	bsd_init_checkpoint("pid1: process_name returned");
+@@ -1501,6 +1502,8 @@
+ 
+ 	/* Hold the reference as it will be dropped during shutdown */
+ 	initproc = proc_find(1);
++	if (thread != THREAD_NULL && initproc != PROC_NULL)
++		nt01_pid1_record(NT01_P1_CREATED, thread_tid(thread), proc_pid(initproc), 0);
+ #if __PROC_INTERNAL_DEBUG
+ 	if (initproc == PROC_NULL) {
+ 		panic("bsd_utaskbootstrap: initproc not set");
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6203,6 +6203,9 @@
+ 	 * as 0 and pretends the call succeeded.
+ 	 */
+ 	error = exec_activate_image(imgp);
++	if (nt01_pid1_release_path(thread_tid(current_thread())))
++		nt01_pid1_record(NT01_P1_ACTIVATED,thread_tid(current_thread()),(uint32_t)error,
++		    imgp->ip_new_thread ? thread_tid(imgp->ip_new_thread) : 0);
+ 	/* thread and task ref returned for vfexec case */
+ 
+ 	if (imgp->ip_new_thread != NULL) {
+@@ -6263,6 +6266,8 @@
+ 		 */
+ 		ipc_task_enable(new_task);
+ 		error = process_signature(p, imgp);
++		if (nt01_pid1_release_path(thread_tid(current_thread())))
++			nt01_pid1_record(NT01_P1_SIGNATURE,thread_tid(current_thread()),(uint32_t)error,thread_tid(imgp->ip_new_thread));
+ 	}
+ 
+ 
+@@ -6427,6 +6432,10 @@
+ 			if (!exec_done && error != 0) {
+ 				clearwait_flags |= TCRW_CLEAR_EXEC_COMPLETE;
+ 			}
++			/* Arm the observation before the real wake to avoid racing the new task. */
++			if (nt01_pid1_release_path(thread_tid(current_thread())))
++				nt01_pid1_record(NT01_P1_RELEASE,thread_tid(imgp->ip_new_thread),(uint32_t)error,
++				    ((uint64_t)clearwait_flags<<32) | (exec_done ? 1U : 0U));
+ 			/* wake up the new exec thread */
+ 			task_clear_return_wait(get_threadtask(imgp->ip_new_thread), clearwait_flags);
+ 			thread_deallocate(imgp->ip_new_thread);
+@@ -9194,7 +9203,7 @@
+ #endif
+ 
+ static int
+-load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path, user_addr_t envp)
++nt01_original_load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path, user_addr_t envp)
+ {
+ 	int retval[2];
+ 	int error;
+@@ -9277,6 +9286,19 @@
+ 	set_security_token(p, proc_ucred_unsafe(p));
+ 
+ 	return execve(p, &init_exec_args, retval);
++}
++
++static int
++load_init_program_at_path(proc_t p, user_addr_t scratch, const char *path, user_addr_t envp)
++{
++  uint64_t tid = thread_tid(current_thread());
++  unsigned which = !strcmp(path,"/sbin/launchd") ? 1U :
++    !strcmp(path,"/usr/appleinternal/sbin/launchd.development") ? 2U :
++    !strcmp(path,"/usr/appleinternal/sbin/launchd.debug") ? 3U : 4U;
++  nt01_pid1_record(NT01_P1_PATH,tid,which,0);
++  int result=nt01_original_load_init_program_at_path(p,scratch,path,envp);
++  if (nt01_pid1_release_path(tid)) nt01_pid1_record(NT01_P1_EXEC_RETURN,tid,(uint32_t)result,which);
++  return result;
+ }
+ 
+ static const char * init_programs[] = {
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -110,6 +110,7 @@
+ #include <kern/mach_param.h>
+ #include <kern/misc_protos.h>
+ #include <kern/task.h>
++#include <kern/boot_progress.h>
+ #include <kern/thread.h>
+ #include <kern/coalition.h>
+ #include <kern/zalloc.h>
+@@ -1055,6 +1056,9 @@
+ 	}
+ #endif
+ 
++	uint64_t nt01_tid=thread_tid(current_thread());
++	if (nt01_tid && nt01_tid==__atomic_load_n(&nt01_pid1_watch,__ATOMIC_ACQUIRE))
++		nt01_pid1_record(NT01_P1_RETURN_PATH,nt01_tid,returnwaitflags,0);
+ 	thread_bootstrap_return();
+ }
+ 
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -809,6 +809,10 @@
+ 	}
+ #endif
+ 	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
++	if (is_user && __improbable(__atomic_load_n(&nt01_pid1_watch,__ATOMIC_RELAXED))) {
++		uint32_t detail=(1U<<24)|((uint32_t)class<<8)|(get_saved_state_cpsr(state)&31U);
++		nt01_pid1_user_event(thread_tid(thread),detail,get_saved_state_pc(state),class==ESR_EC_SVC_64);
++	}
+ 	if (!is_user && (class == ESR_EC_MSR_TRAP || class == ESR_EC_UNCATEGORIZED) &&
+ 	    sheng_pmu_fixup && sheng_pmu_fixup(state)) {
+ 		return;
+@@ -3233,6 +3237,10 @@
+ sleh_interrupt_handler_prologue(arm_saved_state_t *state, unsigned int type)
+ {
+ 	const bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
++	if (is_user && __improbable(__atomic_load_n(&nt01_pid1_watch,__ATOMIC_RELAXED))) {
++		uint32_t detail=(2U<<24)|((uint32_t)type<<8)|(get_saved_state_cpsr(state)&31U);
++		nt01_pid1_user_event(thread_tid(current_thread()),detail,get_saved_state_pc(state),0);
++	}
+ 
+ 	if (is_user == true) {
+ 		/* Sanitize FAR (only if the interrupt occurred while the CPU was in usermode) */

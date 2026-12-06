@@ -1,0 +1,51 @@
+--- a/tests/test_dwc3.c
++++ b/tests/test_dwc3.c
+@@ -293,11 +293,48 @@
+     assert(syncs > 0 && delays >= 5000);
+     puts("PASS: malformed event bounds, finite queue with dropped counter and controller stop");
+     printf("context=%zu DMA=%u syncs=%u writes=%u\n", dwc3_context_bytes(), DWC3_DMA_BYTES, syncs, writes);
++    regs[DWC3_GHWPARAMS3 / 4] |= 1;
+     assert(dwc3_init(context, sizeof(context), &platform, &identity, dma, dma_bus, sizeof(dma)) == 0);
++    assert((regs[DWC3_DCFG / 4] & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED);
++    regs[DWC3_DSTS / 4] |= DWC3_DSTS_SUPERSPEED;
+     assert(dwc3_start(dev) == 0);
+     event(1u | (DWC3_DEVT_USBRST << 8));
+     event(1u | (DWC3_DEVT_CONNECTDONE << 8));
+     assert(dwc3_poll(dev, 32) == 2);
++    size_t len;
++    const uint8_t *ss = dwc3_descriptor(dev, 1, 0, 0, &len);
++    assert(len == 18 && ss[3] == 3 && ss[7] == 9);
++    ss = dwc3_descriptor(dev, 2, 0, 0, &len);
++    assert(len == 85 && ss[2] == len && ss[8] == 112);
++    unsigned endpoints = 0;
++    for (size_t pos = 0; pos < len; pos += ss[pos]) {
++        assert(ss[pos] && pos + ss[pos] <= len);
++        if (ss[pos + 1] != 5) continue;
++        assert(ss[pos + 7] == 6 && ss[pos + 8] == 0x30);
++        assert(ss[pos + 5] == (ss[pos + 3] == 2 ? 4 : 0));
++        endpoints++;
++    }
++    assert(endpoints == 3);
++    ss = dwc3_descriptor(dev, 15, 0, 0, &len);
++    assert(len == 22 && ss[1] == 15 && ss[4] == 2);
++    assert(!dwc3_descriptor(dev, 6, 0, 0, &len));
++    setup(0, 9, 1, 0, 0);
++    assert(dwc3_configured_ss_ma(dev) == 0);
++    status_in(DWC3_TRBCTL_CONTROL_STATUS2);
++    assert(dwc3_configured_ss_ma(dev) == 900);
++    regs[DWC3_DSTS / 4] |= 3u << 18; /* U3 */
++    dwc3_poll(dev, 1);
++    assert(dwc3_configured_ss_ma(dev) == 0);
++    regs[DWC3_DSTS / 4] &= ~DWC3_DSTS_USBLNKST_MASK;
++    event(1u | (DWC3_DEVT_USBRST << 8));
++    regs[DWC3_DSTS / 4] &= ~DWC3_DSTS_CONNECTSPD;
++    event(1u | (DWC3_DEVT_CONNECTDONE << 8));
++    assert(dwc3_poll(dev, 32) == 2);
++    ss = dwc3_descriptor(dev, 2, 0, 0, &len);
++    assert(len == 67 && ss[8] == 50);
++    ss = dwc3_descriptor(dev, 1, 0, 0, &len);
++    assert(ss[3] == 2 && ss[7] == 64);
++    puts("PASS: SuperSpeed config, BOS, endpoint companions and High-Speed reconnect");
+     setup(0, 9, 1, 0, 0); status_in(DWC3_TRBCTL_CONTROL_STATUS2);
+     assert(eptrb(4)->size == 4096u);
+     eptrb(4)->size = 4097u;

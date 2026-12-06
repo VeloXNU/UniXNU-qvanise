@@ -1,0 +1,40 @@
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -56,6 +56,9 @@
+ #include <pexpert/device_tree.h>
+ #include <kern/startup.h>
+ #include <kern/nt01_bsd_progress.h>
++class IOService;
++extern "C" void nt01_selected_root_identity(IOService *,const char *,uint32_t,uint32_t,uint32_t,unsigned);
++
+ 
+ // how long to wait for matching root device, secs
+ #if DEBUG
+@@ -1066,6 +1069,7 @@
+ 
+ 	*root = makedev( mjr, mnr );
+ 	*oflags = flags;
++	nt01_selected_root_identity(service,rootName,mjr,mnr,(uint32_t)*root,(flags & 1U) | (mediaProperty ? 2U : 0U));
+ 
+ iofrootx:
+ 
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1161,8 +1161,15 @@
+ 
+ 		if (require_rootauth) {
+ 			/* enforce sealedness */
+-			nt01_vfs_observe(&nt01_root, NT01_VFS_AUTH_ENTER);
+-			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
++   extern void nt01_mounted_root_identity(unsigned,uint32_t,uint32_t,uint32_t,const char *,const char *,uint32_t,int);
++   mount_t nt01_mp = vnode_mount(rootvnode);
++   dev_t nt01_dev = rootvp ? vnode_specrdev(rootvp) : NODEV;
++   nt01_mounted_root_identity(2,(uint32_t)rootdev,(uint32_t)nt01_dev,(uint32_t)vfs_flags(nt01_mp),
++       nt01_mp->mnt_vfsstat.f_mntfromname,nt01_mp->mnt_vfsstat.f_fstypename,(uint32_t)FSIOC_KERNEL_ROOTAUTH,0);
++   nt01_vfs_observe(&nt01_root, NT01_VFS_AUTH_ENTER);
++   int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
++   nt01_mounted_root_identity(4,(uint32_t)rootdev,(uint32_t)nt01_dev,(uint32_t)vfs_flags(nt01_mp),
++       nt01_mp->mnt_vfsstat.f_mntfromname,nt01_mp->mnt_vfsstat.f_fstypename,(uint32_t)FSIOC_KERNEL_ROOTAUTH,autherr);
+ 			nt01_root.auth_errno = autherr;
+ 			nt01_vfs_observe(&nt01_root, NT01_VFS_AUTH_RETURN);
+ 			int owner_authorized = 0;

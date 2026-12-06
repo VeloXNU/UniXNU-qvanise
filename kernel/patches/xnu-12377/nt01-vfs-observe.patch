@@ -1,0 +1,120 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -576,4 +576,5 @@
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;
++	struct nt01_vfs_observation nt01_root = { 0 };
+ 	struct proc_ro_data kernproc_ro_data = {
+ 		.p_csflags = CS_VALID,
+@@ -1048,4 +1049,6 @@
+ 		int err;
+ 
++		nt01_root.attempts++;
++		nt01_vfs_observe(&nt01_root, NT01_VFS_SELECT);
+ 		bsd_init_kprintf("calling setconf\n");
+ 		setconf();
+@@ -1056,5 +1059,17 @@
+ 		bsd_init_kprintf("vfs_mountroot\n");
+ 		boot_progress_stage("vfs_mountroot enter");
+-		if (0 == (err = vfs_mountroot())) {
++		nt01_vfs_observe(&nt01_root, NT01_VFS_ENTER);
++		err = vfs_mountroot();
++		nt01_root.mount_errno = err;
++		if (err && !nt01_root.first_mount_error) {
++			nt01_root.first_mount_error = err;
++		}
++		if (!err && mountlist.tqh_first) {
++			mount_t mp = mountlist.tqh_first;
++			nt01_root.mount_readonly = !!(vfs_flags(mp) & MNT_RDONLY);
++			strlcpy(nt01_root.fs_type, mp->mnt_vfsstat.f_fstypename, sizeof(nt01_root.fs_type));
++		}
++		nt01_vfs_observe(&nt01_root, NT01_VFS_RETURN);
++		if (0 == err) {
+ 			boot_progress_stage("vfs_mountroot mounted; authentication pending");
+ 			break;
+@@ -1083,5 +1098,9 @@
+ 	bsd_init_kprintf("calling VFS_ROOT\n");
+ 	/* Get the vnode for '/'.  Set fdp->fd_fd.fd_cdir to reference it. */
+-	if (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {
++	int root_vnode_error = VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel());
++	nt01_root.vnode_errno = root_vnode_error;
++	nt01_root.root_vnode_present = (init_rootvnode != NULLVP);
++	nt01_vfs_observe(&nt01_root, NT01_VFS_VNODE);
++	if (root_vnode_error) {
+ 		panic("bsd_init: cannot find root vnode: %s", PE_boot_args());
+ 	}
+@@ -1093,4 +1112,6 @@
+ 	lck_rw_unlock_exclusive(&rootvnode_rw_lock);
+ 	init_rootvnode = NULLVP;  /* use rootvnode after this point */
++	nt01_root.root_vnode_present = (rootvnode != NULLVP);
++	nt01_vfs_observe(&nt01_root, NT01_VFS_PUBLISHED);
+ 
+ 
+@@ -1110,5 +1131,8 @@
+ 		if (require_rootauth) {
+ 			/* enforce sealedness */
++			nt01_vfs_observe(&nt01_root, NT01_VFS_AUTH_ENTER);
+ 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
++			nt01_root.auth_errno = autherr;
++			nt01_vfs_observe(&nt01_root, NT01_VFS_AUTH_RETURN);
+ 			int owner_authorized = 0;
+ #if defined(XNU_OWNER_ROOT_AUDIT) && XNU_OWNER_ROOT_AUDIT
+@@ -1150,4 +1174,6 @@
+ 	}
+ 
++	nt01_vfs_observe(&nt01_root, NT01_VFS_POLICY_END);
++
+ 
+ #if CONFIG_NETBOOT
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -4,4 +4,16 @@
+ #include <stdint.h>
+ void nt01_a3_bsd_checkpoint(void);
++enum nt01_vfs_stage {
++    NT01_VFS_SELECT = 1, NT01_VFS_ENTER, NT01_VFS_RETURN, NT01_VFS_VNODE,
++    NT01_VFS_PUBLISHED, NT01_VFS_AUTH_ENTER, NT01_VFS_AUTH_RETURN, NT01_VFS_POLICY_END
++};
++struct nt01_vfs_observation {
++    uint32_t stage, seen, attempts;
++    int32_t mount_errno, first_mount_error, vnode_errno, auth_errno;
++    uint32_t root_vnode_present, mount_readonly;
++    char fs_type[16];
++};
++void nt01_vfs_observe(struct nt01_vfs_observation *, enum nt01_vfs_stage);
++
+ #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
+ void boot_progress_init(void);
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -546,4 +546,30 @@
+ }
+ 
++/* Independent commit word, using the existing permanent guard-tag-page mapping. */
++void
++nt01_vfs_observe(struct nt01_vfs_observation *sample, enum nt01_vfs_stage stage)
++{
++	_Static_assert(sizeof(*sample) == 52, "NT01 VFS record size changed");
++	sample->stage = stage;
++	sample->seen |= 1U << (stage - 1);
++	if (!nt01_a3_ramcon) {
++		return;
++	}
++	volatile uint32_t *record = nt01_a3_ramcon + 0xe00 / sizeof(uint32_t);
++	uint32_t tag = nt01_a3_ramcon[0x1f0 / sizeof(uint32_t)];
++	record[0] = 0;
++	__asm__ volatile("dsb sy" ::: "memory");
++	record[1] = tag;
++	record[2] = ~tag;
++	for (unsigned i = 0; i < sizeof(*sample) / sizeof(uint32_t); i++) {
++		uint32_t value;
++		__builtin_memcpy(&value, (const char *)sample + i * sizeof(value), sizeof(value));
++		record[3 + i] = value;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	record[0] = 0x41355646U; /* A5VF */
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
+ void
+ nt01_a3_bsd_checkpoint(void)

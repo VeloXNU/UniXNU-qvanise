@@ -1,0 +1,101 @@
+--- a/supplicant_test.c
++++ b/supplicant_test.c
+@@ -27,5 +27,5 @@
+ static size_t message3_length;
+ static struct wpa_supplicant *supplicant;
+-static int passed, open_network, wrong_password, scan_mode;
++static int passed, open_network, wrong_password, scan_mode, reconnect, loss_injected;
+ static unsigned scan_frequencies_seen;
+
+@@ -114,5 +114,5 @@
+   assert(!(info & WPA_KEY_INFO_ACK));
+   if ((info & WPA_KEY_INFO_KEY_TYPE) && !(info & WPA_KEY_INFO_SECURE)) {
+-    assert(++m2_seen == 1);
++    assert(++m2_seen <= (reconnect ? 2 : 1));
+     u8 pmk[32];
+     assert(!pbkdf2_sha1((const char *)password, ssid, sizeof(ssid) - 1, 4096, pmk, sizeof(pmk)));
+@@ -138,5 +138,5 @@
+   } else if (info & WPA_KEY_INFO_KEY_TYPE) {
+     assert(++m4_seen <= 2);
+-    if (m4_seen == 2) group_rekey();
++    if (!reconnect && m4_seen == 2) group_rekey();
+   } else {
+     assert(++rekey_seen == 1);
+@@ -154,8 +154,8 @@
+   assert(cipher == RSN_CIPHER_SUITE_CCMP && key && length == 16);
+   if (flags & NW_CONTROL_KEY_PAIRWISE) {
+-    assert(index == 0 && ++ptk_installs == 1 && !os_memcmp(key, ptk.tk, 16));
++    assert(index == 0 && ++ptk_installs == (reconnect ? authorized + 1 : 1) && !os_memcmp(key, ptk.tk, 16));
+   } else {
+     gtk_installs++;
+-    if (index == 1) assert(gtk_installs == 1 && !os_memcmp(key, gtk, 16));
++    if (index == 1) assert(gtk_installs == (reconnect ? authorized + 1 : 1) && !os_memcmp(key, gtk, 16));
+     else assert(index == 2 && gtk_installs == 2 && !os_memcmp(key, group2, 16));
+   }
+@@ -209,5 +209,5 @@
+     case NW_CONTROL_SET_PORT: {
+       uint32_t value; assert(!nw_control_get_u32(&request, NW_CONTROL_ATTR_AUTHORIZED, &value));
+-      if (value) { assert(open_network ? (!ptk_installs && !gtk_installs) : (ptk_installs == 1 && gtk_installs >= 1)); authorized++; } break;
++      if (value) { assert(open_network ? (!ptk_installs && !gtk_installs) : (ptk_installs == (reconnect ? authorized + 1 : 1) && gtk_installs >= 1)); authorized++; } break;
+     }
+     case NW_CONTROL_SET_OPERSTATE: break;
+@@ -248,5 +248,5 @@
+           assert(frequencies && bytes == 8 && WPA_GET_LE32(frequencies) == 2437 && WPA_GET_LE32(frequencies + 4) == 5180);
+           __atomic_add_fetch(&scan_frequencies_seen, 1, __ATOMIC_RELEASE);
+-        } else assert(open_network ? bytes == 0 : (frequencies && bytes == 4 && WPA_GET_LE32(frequencies) == 5180));
++        } else if (!reconnect) assert(open_network ? bytes == 0 : (frequencies && bytes == 4 && WPA_GET_LE32(frequencies) == 5180));
+       }
+       event_begin(&b, event_bytes, sizeof(event_bytes), NW_CONTROL_SCAN_DONE); send_packet(&b); break;
+@@ -265,9 +265,14 @@
+       assert(!nw_control_put(&b, NW_CONTROL_ATTR_REQUEST_IE, ies, size));
+       assert(!nw_control_put(&b, NW_CONTROL_ATTR_IE, rsn, open_network ? 0 : sizeof(rsn))); send_packet(&b);
+-      if (!open_network) message1(); break;
++      if (!open_network) {
++        if (reconnect && authorized)
++          for (unsigned i = 0; i < sizeof(anonce); i++) anonce[i] ^= 0x80;
++        message1();
++      }
++      break;
+     }
+     case NW_CONTROL_SET_OPERSTATE: {
+       uint32_t state; assert(!nw_control_get_u32(&request, NW_CONTROL_ATTR_OPERSTATE, &state));
+-      if (state && m4_seen == 1) {
++      if (!reconnect && state && m4_seen == 1) {
+         eapol(message3, message3_length); /* Exact replay must be dropped. */
+         u8 retry[512]; os_memcpy(retry, message3, message3_length);
+@@ -296,4 +301,20 @@
+ {
+   (void)unused; (void)unused2;
++  if (reconnect && supplicant->wpa_state == WPA_COMPLETED) {
++    if (!loss_injected && authorized == 1 && m4_seen == 1) {
++      // Drop the link from the AP. A new UI join request would hide a
++      // reconnect failure, so this event carries no replacement profile.
++      u8 bytes[128]; struct nw_control_builder b;
++      event_begin(&b, bytes, sizeof(bytes), NW_CONTROL_DISCONNECTED);
++      assert(!nw_control_put(&b, NW_CONTROL_ATTR_BSSID, ap, sizeof(ap)));
++      assert(!nw_control_put_u32(&b, NW_CONTROL_ATTR_REASON, WLAN_REASON_DISASSOC_DUE_TO_INACTIVITY));
++      assert(!nw_control_put_u32(&b, NW_CONTROL_ATTR_LOCAL_ONLY, 0));
++      loss_injected = 1;
++      send_packet(&b);
++    } else if (loss_injected && authorized == 2 && m4_seen == 2) {
++      assert(m2_seen == 2 && ptk_installs == 2 && gtk_installs == 2 && !wrong_key_reports);
++      passed = 1; eloop_terminate(); return;
++    }
++  }
+   if (scan_mode && __atomic_load_n(&scan_frequencies_seen, __ATOMIC_ACQUIRE)) {
+     assert(supplicant->wpa_state != WPA_COMPLETED && !authorized);
+@@ -330,5 +351,5 @@
+ int main(int argc, char **argv)
+ {
+-  assert(argc == 3); open_network = !strcmp(argv[2], "open"); wrong_password = !strcmp(argv[2], "wrong"); scan_mode = !strcmp(argv[2], "scan");
++  assert(argc == 3); open_network = !strcmp(argv[2], "open"); wrong_password = !strcmp(argv[2], "wrong"); scan_mode = !strcmp(argv[2], "scan"); reconnect = !strcmp(argv[2], "reconnect");
+   int sockets[2]; assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, sockets));
+   user_fd = sockets[0]; kernel_fd = sockets[1];
+@@ -351,5 +372,6 @@
+   pthread_join(thread, NULL); close(kernel_fd); close(wake_fd);
+   assert(passed);
+-  if (scan_mode) puts("supplicant: a UI scan request's channels reach the driver scan unchanged passed");
++  if (reconnect) puts("supplicant: WPA2 rejoined after AP disconnect without a new join request");
++  else if (scan_mode) puts("supplicant: a UI scan request's channels reach the driver scan unchanged passed");
+   else if (wrong_password) puts("supplicant: actual wrong passphrase produces an invalid M2 MIC; AP rejection reaches upstream WRONG_KEY decision and native failure report; no keys installed or port authorized passed");
+   else if (open_network) puts("supplicant: original open-network scan/auth/assoc and authorized port, pinned BSSID, no key/EAPOL installation passed");

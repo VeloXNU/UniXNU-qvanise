@@ -1,0 +1,11 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -382,7 +382,7 @@
+ 		__asm__ volatile("dsb sy" ::: "memory");
+ 	}
+ 	nt01_tcr_record(38);
+-#if T0SZ_USER != T0SZ_BOOT
++#if T0SZ_USER != T0SZ_BOOT && !defined(BCM2837)
+ 	/* Final TTBR0 size before the first pointer is signed (see TCR_EL1_KVA_ENTRY). */
+ 	set_tcr(TCR_EL1_KVA_ENTRY);
+ 	nt01_tcr_record(39);

@@ -1,0 +1,41 @@
+--- a/manager/BcmReadTransport.inc
++++ b/manager/BcmReadTransport.inc
+@@ -36,6 +36,8 @@
+ static uint32_t diag[16]{};
+ static unsigned opCount=0;static Nt01RpmhController *scopeOwner=nullptr;
+ static bool held=false,changed=false;
++enum ScopeArbitration : unsigned { ScopeBusy, ScopeParked, ScopeBorrowed };
++static unsigned scopeArbitration=ScopeBusy,scopeFailedExit=0;
+ }
+ bool Nt01RpmhController::bcmStep(uint32_t addr,bool writing,uint32_t &value){
+     if(opCount>=14||!bridge.gate||!lock)return false;
+@@ -105,11 +107,27 @@
+     // quarantined transport can no longer receive a completion.
+     Nt01RpmhController *expected=nullptr;
+     if(!__atomic_compare_exchange_n(&scopeOwner,&expected,mgr,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){mgr->release();return false;}
+-    return mgr->enterBcmLease();
++    const bool success=mgr->enterBcmLease();
++    if(success)__atomic_store_n(&scopeArbitration,ScopeParked,__ATOMIC_RELEASE);
++    else __atomic_store_n(&scopeFailedExit,1u,__ATOMIC_RELEASE);
++    return success;
+ }
+ extern "C" bool nt01_leave_gpu_ddr(){
+     auto mgr=__atomic_load_n(&scopeOwner,__ATOMIC_ACQUIRE);
+-    if(!mgr||!mgr->leaveBcmLease())return false;
++    if(!mgr)return false;
++    // The Wi-Fi client can use the completed ACTIVE0 transaction between
++    // enter and leave. Retake the slot before beginning GPU rollback.
++    for(unsigned attempt=0;;++attempt){
++        unsigned parked=ScopeParked;
++        if(__atomic_compare_exchange_n(&scopeArbitration,&parked,ScopeBusy,
++                false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))break;
++        if(parked!=ScopeBorrowed || attempt==1500)return false;
++        IOSleep(1);
++    }
++    if(!mgr->leaveBcmLease()){
++        __atomic_store_n(&scopeFailedExit,2u,__ATOMIC_RELEASE);
++        return false;
++    }
+     __atomic_store_n(&scopeOwner,static_cast<Nt01RpmhController*>(nullptr),__ATOMIC_RELEASE);mgr->release();return true;
+ }
+ extern "C" void nt01_bcm_boot_votes(uint32_t *out){memcpy(out,diag,sizeof(diag));}

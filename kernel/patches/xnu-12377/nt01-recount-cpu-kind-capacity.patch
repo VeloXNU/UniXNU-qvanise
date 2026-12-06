@@ -1,0 +1,13 @@
+--- a/osfmk/kern/recount.c
++++ b/osfmk/kern/recount.c
+@@ -160,7 +160,9 @@
+ 	for (unsigned int i = 0; i < cpu_count; i++) {
+ 		cpu_kind_bits |= 1 << _topo_cpu_kinds[i];
+ 	}
+-	_recount_cpu_kind_count = __builtin_popcount(cpu_kind_bits);
++	/* CPU kind values are fixed indices and can have gaps on a single-kind machine. */
++	_recount_cpu_kind_count = cpu_kind_bits ?
++	    sizeof(cpu_kind_bits) * __CHAR_BIT__ - __builtin_clz(cpu_kind_bits) : 0;
+ 	assertf(_recount_cpu_kind_count <= RECOUNT_CPU_KIND_COUNT,
+ 	    "detected number of CPU kinds (%u) greater-than expected (%u), from bits 0x%x",
+ 	    _recount_cpu_kind_count, RECOUNT_CPU_KIND_COUNT, cpu_kind_bits);

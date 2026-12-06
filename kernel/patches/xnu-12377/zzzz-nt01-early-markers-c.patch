@@ -1,0 +1,90 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1187,6 +1187,23 @@
+ 	flush_dcache((vm_offset_t)(uintptr_t)nt01_dbg_meta_va, 0x1000, FALSE);
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
++
++/* NT01 debug-only early marker: 32-byte record in the identity-mapped
++ * 0xD7F80400 window: [tag][index][pc][cntpct]. */
++void
++nt01_early_marker(unsigned int index, unsigned long pc)
++{
++	volatile uint64_t *slot = (volatile uint64_t *)(uintptr_t)(0xD7F80400ULL + (uint64_t)index * 32);
++	uint64_t ticks;
++	__asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
++	slot[0] = 0x4e543301ULL;
++	slot[1] = index;
++	slot[2] = pc;
++	slot[3] = ticks;
++	__asm__ volatile("dc civac, %0" :: "r"((uintptr_t)slot) : "memory");
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
+ #undef panic
+ void
+ panic(const char *str, ...)
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -350,6 +350,8 @@
+ arm_init(
+ 	boot_args       *args)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(1, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	unsigned int    maxmem;
+ 	uint32_t        memsize;
+ 	uint64_t        xmaxmem;
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1823,6 +1823,8 @@
+ void
+ arm_vm_init(uint64_t memory_size, boot_args * args)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(2, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	vm_map_address_t va_l1, va_l1_end;
+ 	tt_entry_t       *cpu_l1_tte;
+ 	vm_map_address_t va_l2, va_l2_end;
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -514,6 +514,8 @@
+ void
+ machine_startup(__unused boot_args * args)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(4, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ #if defined(HAS_IPI) && (DEVELOPMENT || DEBUG)
+ 	if (!PE_parse_boot_argn("fastipi", &gFastIPI, sizeof(gFastIPI))) {
+ 		gFastIPI = 1;
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -225,6 +225,8 @@
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(5, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	boot_progress_stage(message);
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+@@ -464,6 +466,8 @@
+ void
+ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(8 + (unsigned int)upto, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	struct startup_entry *cur = startup_entry_cur;
+ 
+ 	assert(startup_phase < upto);
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -6678,6 +6678,8 @@
+ void
+ sched_startup(void)
+ {
++	extern void nt01_early_marker(unsigned int, unsigned long);
++	nt01_early_marker(6, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	kern_return_t   result;
+ 	thread_t                thread;
+ 

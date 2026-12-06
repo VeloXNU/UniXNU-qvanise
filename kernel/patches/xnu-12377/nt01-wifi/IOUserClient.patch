@@ -1,0 +1,18 @@
+--- a/IOUserClient.cpp
++++ b/IOUserClient.cpp
+@@ -4421,4 +4421,6 @@
+ }
+
++extern "C" bool nt01WifiApiMayOpenService(IOService *, task_t, uint32_t);
++
+ kern_return_t
+ is_io_service_open_extended(
+@@ -4449,5 +4451,7 @@
+
+ #if CONFIG_MACF
+-	if (!native_sandbox_grant(service) && mac_iokit_check_open_service(kauth_cred_get(), service, connect_type) != 0) {
++	if (!native_sandbox_grant(service) &&
++	    mac_iokit_check_open_service(kauth_cred_get(), service, connect_type) != 0 &&
++	    !nt01WifiApiMayOpenService(service, owningTask, connect_type)) {
+ 		return kIOReturnNotPermitted;
+ 	}

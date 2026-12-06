@@ -1,0 +1,58 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -302,6 +302,37 @@
+ 	 * Initialize slide global here to avoid duplicating this logic in
+ 	 * arm_vm_init()
+ 	 */
++
++	{
++		volatile uint64_t *o = (volatile uint64_t *)(uintptr_t)0xD7F80540ULL;
++		struct mach_header_64 *mh = &_mh_execute_header;
++		struct segment_command_64 *s = (struct segment_command_64 *)((uintptr_t)mh + sizeof(*mh));
++		uint32_t i, c = 0;
++		o[0] = (uint64_t)(uintptr_t)mh;
++		o[1] = s->vmaddr;
++		o[2] = (uint64_t)slide;
++		{
++			struct load_command *lc = (struct load_command *)((uintptr_t)mh + sizeof(*mh));
++			for (i = 0; i < mh->ncmds && c < 3; i++,
++			    lc = (struct load_command *)((uintptr_t)lc + lc->cmdsize)) {
++				if (lc->cmd == LC_FILESET_ENTRY) {
++					struct fileset_entry_command *fse = (struct fileset_entry_command *)lc;
++					uint64_t target = fse->vmaddr + slide;
++					o[3 + c * 4] = fse->vmaddr;
++					o[4 + c * 4] = target;
++					if (target >= 0xfffffff000000000ULL && target < 0xfffffff100000000ULL) {
++						volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)target;
++						o[5 + c * 4] = p[0];
++						o[6 + c * 4] = p[1];
++					}
++					c++;
++				}
++			}
++			o[15] = ((uint64_t)i << 32) | c;
++		}
++		__asm__ volatile("dc civac, %0" :: "r"((uintptr_t)o) : "memory");
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
+ 	vm_kernel_slide = slide;
+ }
+ 
+--- a/osfmk/mach/dyld_kernel_fixups.h
++++ b/osfmk/mach/dyld_kernel_fixups.h
+@@ -417,6 +417,15 @@
+ 	lc = (struct load_command *)((uintptr_t)kc_mh + sizeof(*kc_mh));
+ 	for (i = 0; i < kc_mh->ncmds; i++,
+ 	    lc = (struct load_command *)((uintptr_t)lc + lc->cmdsize)) {
++		{
++			volatile uint64_t *o = (volatile uint64_t *)(uintptr_t)0xD7F80700ULL;
++			o[0] = i;
++			o[1] = kc_mh->ncmds;
++			o[2] = (uint64_t)(uintptr_t)lc;
++			o[3] = lc ? (uint64_t)lc->cmdsize : 0;
++			__asm__ volatile("dc civac, %0" :: "r"((uintptr_t)o) : "memory");
++			__asm__ volatile("dsb sy" ::: "memory");
++		}
+ 		if (lc->cmd == LC_FILESET_ENTRY) {
+ 			fse = (struct fileset_entry_command *)(uintptr_t)lc;
+ 			/*

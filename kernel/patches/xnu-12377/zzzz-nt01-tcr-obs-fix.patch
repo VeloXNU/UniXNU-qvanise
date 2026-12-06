@@ -1,0 +1,28 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -344,12 +344,6 @@
+  *		Routine:		arm_init
+  *		Function:		Runs on the boot CPU, once, on entry from iBoot.
+  */
+-
+-__startup_func
+-void
+-arm_init(
+-	boot_args       *args)
+-{
+ 
+ /* NT01 debug-only TCR/flush observation records (identity PA). */
+ __attribute__((no_instrument_function))
+@@ -366,6 +360,12 @@
+ 	__asm__ volatile("dc civac, %0" :: "r"((uintptr_t)s) : "memory");
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
++__startup_func
++void
++arm_init(
++	boot_args       *args)
++{
++
+ 	unsigned int    maxmem;
+ 	uint32_t        memsize;
+ 	uint64_t        xmaxmem;

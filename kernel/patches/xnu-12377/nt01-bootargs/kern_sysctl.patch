@@ -1,0 +1,16 @@
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -2357,12 +2357,7 @@
+ sysctl_sysctl_bootargs
+ (__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+ {
+-	int error;
+-	char buf[BOOT_LINE_LENGTH];
+-
+-	strlcpy(buf, PE_boot_args(), BOOT_LINE_LENGTH);
+-	error = sysctl_io_string(req, buf, BOOT_LINE_LENGTH, 0, NULL);
+-	return error;
++	return sysctl_io_string(req, PE_boot_args(), 0, 1, NULL);
+ }
+ 
+ SYSCTL_PROC(_kern, OID_AUTO, bootargs,

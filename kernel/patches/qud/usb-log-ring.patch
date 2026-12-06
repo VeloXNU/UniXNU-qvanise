@@ -1,0 +1,94 @@
+--- a/kernel/QcomXnuUsbDebug.c
++++ b/kernel/QcomXnuUsbDebug.c
+@@ -180,33 +180,67 @@
+     __atomic_store_n(&usb_busy, 0u, __ATOMIC_RELEASE);
+     __asm__ volatile("msr daif, %0" :: "r"(saved_daif) : "memory");
+ }
++static uint64_t usb_log_guard;
++static uint64_t usb_log_self_tag(void)
++{
++    uint64_t mpidr;
++    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
++    return (mpidr & 0x000000ff00ffffffull) | (1ull << 63);
++}
++static int usb_log_guard_acquire(uint64_t me, uint64_t saved_flags, uint64_t budget_ticks)
++{
++    uint64_t expected = 0;
++    if (__atomic_compare_exchange_n(&usb_log_guard, &expected, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++        return 1;
++    if (expected == me || !budget_ticks) return 0;
++    const uint64_t start = counter();
++    while (counter() - start < budget_ticks) {
++        if (!(saved_flags & 0xc0u))
++            __asm__ volatile("msr daif, %0" :: "r"(saved_flags) : "memory");
++        __asm__ volatile("yield" ::: "memory");
++        if (!(saved_flags & 0xc0u))
++            __asm__ volatile("msr daifset, #7" ::: "memory");
++        expected = 0;
++        if (__atomic_compare_exchange_n(&usb_log_guard, &expected, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++            return 1;
++        if (expected == me) return 0;
++    }
++    return 0;
++}
++static void usb_log_guard_release(void)
++{
++    __atomic_store_n(&usb_log_guard, 0ull, __ATOMIC_RELEASE);
++}
+ static size_t backlog_write(const void *bytes, size_t count)
+ {
+     uint64_t flags;
+     size_t accepted;
+     /* Before the worker's qcom_usb_debug_init() allocates the ring, early
+      * console/tee hooks must drop bytes instead of writing through NULL. */
+     if (!__atomic_load_n(&usb_log_buffer.data, __ATOMIC_ACQUIRE)) return 0;
+-    /* No CPU-data access: console hooks may run before PE_init_kprintf.
+-     * Local IRQ/FIQ masking prevents self-interruption inside the ring guard;
+-     * other CPUs and recursive producers never spin waiting for this CPU. */
+     __asm__ volatile("mrs %0, daif\nmsr daifset, #7" : "=r"(flags) :: "memory");
+-    accepted = soc_usb_buffer_write(&usb_log_buffer, bytes, count);
++    if (usb_log_guard_acquire(usb_log_self_tag(), flags, 2400u)) {
++        accepted = soc_usb_buffer_write(&usb_log_buffer, bytes, count);
++        usb_log_guard_release();
++    } else {
++        __atomic_fetch_add(&usb_log_buffer.contended, count, __ATOMIC_RELAXED);
++        accepted = 0;
++    }
+     __asm__ volatile("msr daif, %0" :: "r"(flags) : "memory");
+     return accepted;
+ }
+ static size_t backlog_sink(void *cookie, const void *bytes, size_t count)
+ {
+     (void)cookie;
+     return dwc3_queue(native.core, bytes, count);
+ }
+ static void backlog_drain_owned(void)
+ {
+     size_t free_bytes = DWC3_TX_BYTES - dwc3_queued(native.core);
+-    /* usb_busy already owns DWC3 and masks local IRQ/FIQ. Only queue CPU
+-     * memory while the backlog guard is held; MMIO is serviced afterwards. */
+-    if (free_bytes)
++    if (free_bytes && usb_log_guard_acquire(usb_log_self_tag(), 0xc0u, 1200u)) {
+         usb_log_replayed += soc_usb_buffer_drain(&usb_log_buffer, backlog_sink, 0, free_bytes);
++        usb_log_guard_release();
++    }
+ }
+ static void buffer_status_owned(void)
+ {
+@@ -1540,10 +1580,15 @@
+ size_t qcom_usb_debug_try_record(const void *bytes, size_t count)
+ {
+     uint64_t flags;
+     size_t accepted;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) return 0;
+     __asm__ volatile("mrs %0, daif\nmsr daifset, #7" : "=r"(flags) :: "memory");
+-    accepted = soc_usb_buffer_try_record(&usb_log_buffer, bytes, count);
++    if (usb_log_guard_acquire(usb_log_self_tag(), flags, 240u)) {
++        accepted = soc_usb_buffer_try_record(&usb_log_buffer, bytes, count);
++        usb_log_guard_release();
++    } else {
++        accepted = 0;
++    }
+     __asm__ volatile("msr daif, %0" :: "r"(flags) : "memory");
+     return accepted;
+ }

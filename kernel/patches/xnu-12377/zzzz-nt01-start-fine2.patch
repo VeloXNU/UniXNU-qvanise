@@ -1,0 +1,29 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -715,6 +715,7 @@
+ 	and		x0, x0, #(TTBR_BADDR_MASK)
+ 	MSR_TTBR1_EL1_X0
+ 	NT01_FINE 0xD7F80328, 0x4e543217
++	NT01_FINE 0xD7F80340, 0x4e54321a
+ 
+ 	// Set up MAIR attr0 for normal memory, attr1 for device memory
+ 	mov		x0, xzr
+@@ -748,6 +749,8 @@
+ 	isb
+ 	tlbi	vmalle1
+ 	dsb		ish
++	NT01_FINE 0xD7F80344, 0x4e54321b
++	NT01_FINE 0xD7F80348, 0x4e54321c
+ 
+ 
+ #ifndef __ARM_IC_NOALIAS_ICACHE__
+@@ -794,7 +797,9 @@
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
++	NT01_FINE 0xD7F8034c, 0x4e54321d
+ 	isb		sy
++	NT01_FINE 0xD7F80350, 0x4e54321e
+ 	NT01_FINE 0xD7F8032c, 0x4e543218
+ 
+ #if !VMAPPLE

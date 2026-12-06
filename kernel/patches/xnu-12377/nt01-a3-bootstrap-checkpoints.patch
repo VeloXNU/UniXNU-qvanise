@@ -1,0 +1,68 @@
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -2,6 +2,7 @@
+ #ifndef XNU_BOOT_PROGRESS_H
+ #define XNU_BOOT_PROGRESS_H
+ #include <stdint.h>
++void nt01_a3_bsd_checkpoint(void);
+ #if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
+ void boot_progress_init(void);
+ void boot_progress_start(void);
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -522,6 +522,35 @@
+ }
+ #endif /* __BUILDING_XNU_LIB_UNITTEST__ */
+ 
++/*
++ * NT01 RAMCON is outside the boot memory range. Use the same permanent
++ * kernel mapping mechanism as PE's early panic log. Both records occupy
++ * the guard-tag page, with separate commit words for the two milestones.
++ */
++static volatile uint32_t *nt01_a3_ramcon;
++
++static void
++nt01_a3_checkpoint(unsigned int slot, uint32_t magic)
++{
++	if (!nt01_a3_ramcon) {
++		return;
++	}
++	volatile uint32_t *record = nt01_a3_ramcon + slot / sizeof(uint32_t);
++	uint32_t tag = nt01_a3_ramcon[0x1f0 / sizeof(uint32_t)];
++	record[0] = 0;
++	record[1] = tag;
++	record[2] = ~tag;
++	__asm__ volatile("dsb sy" ::: "memory");
++	record[0] = magic;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++void
++nt01_a3_bsd_checkpoint(void)
++{
++	nt01_a3_checkpoint(0xf40, 0x41334253); /* A3BS */
++}
++
+ void
+ kernel_bootstrap(void)
+ {
+@@ -530,6 +559,9 @@
+ 	char            namep[16];
+ 
+ 	code_signing_config_t cs_config;
++
++	nt01_a3_ramcon = (volatile uint32_t *)ml_io_map_wcomb(0xD7F80000ULL, 0x1000);
++	nt01_a3_checkpoint(0xf00, 0x41334b42); /* A3KB */
+ 
+ 	printf("%s\n", version); /* log kernel version */
+ 
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -571,6 +571,7 @@
+ void
+ bsd_init(void)
+ {
++	nt01_a3_bsd_checkpoint();
+ 	boot_progress_stage("bsd_init enter");
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;

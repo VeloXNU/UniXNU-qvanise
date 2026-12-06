@@ -1,0 +1,61 @@
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -18,6 +18,8 @@
+ void nt01_attrib_lookup_end(uint32_t,int);
+ int nt01_attrib_mach(uint64_t,uint32_t,uint32_t,unsigned,int,int);
+ void nt01_attrib_mach_end(int);
++int nt01_attrib_rpc(uint64_t, uint32_t, unsigned);
++void nt01_attrib_rpc_end(int);
+ int nt01_pid1_release_path(uint64_t);
+ void nt01_pid1_user_event(uint64_t, uint32_t, uint64_t, int);
+ enum nt01_vfs_stage {
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -616,6 +616,27 @@
+     nt01_attrib_commit(slot, 0x4e414d31u);
+ }
+ 
++int nt01_attrib_rpc(uint64_t tid, uint32_t msgid, unsigned type)
++{
++    static unsigned once;
++    volatile uint32_t *base = __atomic_load_n(&nt01_attrib_page, __ATOMIC_ACQUIRE);
++    if (!base || !nt01_attrib_main(tid) || once) return 0;
++    once = 1;
++    volatile uint32_t *slot = base + 0x150 / 4;
++    nt01_attrib_begin(slot, tid);
++    slot[5] = msgid; slot[6] = type; slot[7] = 0; slot[8] = 0;
++    nt01_attrib_commit(slot, 0x52504331u);
++    return 1;
++}
++void nt01_attrib_rpc_end(int error)
++{
++    volatile uint32_t *slot = nt01_attrib_page + 0x150 / 4;
++    slot[0] = 0;
++    __asm__ volatile("dsb sy" ::: "memory");
++    slot[7] = 1; slot[8] = (uint32_t)error;
++    nt01_attrib_commit(slot, 0x52504331u);
++}
++
+ int nt01_attrib_mach(uint64_t tid, uint32_t msgid, uint32_t destination,
+     unsigned type, int service, int bootstrap)
+ {
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -70,6 +70,7 @@
+  *	Functions for letting a port represent a kernel object.
+  */
+ 
++#include <kern/boot_progress.h>
+ #include <mach/mig.h>
+ #include <mach/port.h>
+ #include <mach/kern_return.h>
+@@ -583,7 +584,9 @@
+ 
+ 	__BeforeKobjectServerTrace(idx);
+ 	/* See contract in header doc for ipc_kobject_reply_status() */
++	int nt01_first_rpc = nt01_attrib_rpc(thread_tid(current_thread()), request_msgh_id, ip_type(port));
+ 	(*ptr->kroutine)(req_hdr, req_data, req_trailer, reply_hdr, reply_data);
++	if (nt01_first_rpc) nt01_attrib_rpc_end(ipc_kobject_reply_status(reply));
+ 	__AfterKobjectServerTrace(idx);
+ 
+ #if CONFIG_MACF

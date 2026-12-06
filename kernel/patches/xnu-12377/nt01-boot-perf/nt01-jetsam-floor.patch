@@ -1,0 +1,44 @@
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -1909,6 +1909,7 @@
+ /* Number of active jetsam threads */
+ _Atomic unsigned int active_jetsam_threads = 1;
+ /* Number of maximum jetsam threads configured */
+ unsigned int max_jetsam_threads = 1;
++static int32_t nt01_jetsam_active_floor_mb = 0;
+ 
+ static jetsam_state_t
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -2226,6 +2227,17 @@
+ 	/* Restrict the maximum number of jetsam threads to JETSAM_THREADS_LIMIT */
+ 	if (max_jetsam_threads > JETSAM_THREADS_LIMIT) {
+ 		max_jetsam_threads = JETSAM_THREADS_LIMIT;
+ 	}
+ 
++	if (PE_parse_boot_argn("nt01-jetsam-floor-mb", &nt01_jetsam_active_floor_mb, sizeof(nt01_jetsam_active_floor_mb))) {
++		if (nt01_jetsam_active_floor_mb < 0) {
++			nt01_jetsam_active_floor_mb = 0;
++		} else if (nt01_jetsam_active_floor_mb > 512) {
++			nt01_jetsam_active_floor_mb = 512;
++		}
++		if (nt01_jetsam_active_floor_mb > 0) {
++			printf("NT01_JETSAM floor_mb=%d\n", nt01_jetsam_active_floor_mb);
++		}
++	}
++
+ #if CONFIG_JETSAM
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -3277,6 +3289,11 @@
+ 		active_limit, ((options & MEMLIMIT_ACTIVE_FATAL) ? "F" : "NF"),
+ 		inactive_limit, ((options & MEMLIMIT_INACTIVE_FATAL) ? "F" : "NF"));
+ 
++	if (nt01_jetsam_active_floor_mb > 0 && (options & MEMLIMIT_ACTIVE_FATAL) &&
++	    active_limit > 0 && active_limit < nt01_jetsam_active_floor_mb) {
++		active_limit = nt01_jetsam_active_floor_mb;
++	}
++
+ 	p->p_memstat_memlimit_active = active_limit;
+ 	p->p_memstat_memlimit_inactive = inactive_limit;
+ 	if (options & MEMLIMIT_INACTIVE_FATAL) {

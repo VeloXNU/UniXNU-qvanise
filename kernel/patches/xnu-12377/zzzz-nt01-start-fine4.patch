@@ -1,0 +1,12 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -58,6 +58,9 @@
+ 
+ /* NT01 post-MMU marker: write through the KVA covering the same physical tag window. */
+ .macro NT01_KVA off, tag
++	/* post-MMU: x22/x23 may have been clobbered; reload from boot_args (x20). */
++	ldr	x22, [x20, BA_VIRT_BASE]
++	ldr	x23, [x20, BA_PHYS_BASE]
+ 	sub	x16, x22, x23
+ 	add	x16, x16, #\off
+ 	mov	w17, #((\tag) & 0xffff)

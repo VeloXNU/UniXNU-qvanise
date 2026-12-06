@@ -1,0 +1,248 @@
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -11,6 +11,13 @@
+ extern uint64_t nt01_pid1_watch;
+ void nt01_pid1_record(unsigned, uint64_t, uint32_t, uint64_t);
+ void nt01_exec_step(unsigned stage, uint64_t tid);
++void nt01_attrib_attach(volatile uint32_t *, uint32_t);
++int nt01_attrib_main(uint64_t);
++void nt01_attrib_dyld(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const char *);
++uint32_t nt01_attrib_lookup(uint64_t,const char *,uint32_t,uint32_t);
++void nt01_attrib_lookup_end(uint32_t,int);
++int nt01_attrib_mach(uint64_t,uint32_t,uint32_t,unsigned,int,int);
++void nt01_attrib_mach_end(int);
+ int nt01_pid1_release_path(uint64_t);
+ void nt01_pid1_user_event(uint64_t, uint32_t, uint64_t, int);
+ enum nt01_vfs_stage {
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -539,6 +539,106 @@
+ {
+   return tid && tid == nt01_pid1_bootstrap_tid && nt01_pid1_path == 1;
+ }
++// Three disjoint records: executable loader, the most recent pathname, and the first Mach send.
++static volatile uint32_t *nt01_attrib_page;
++static uint32_t nt01_attrib_tag, nt01_lookup_sequence, nt01_mach_once;
++static uint64_t nt01_attrib_tid;
++
++void nt01_attrib_attach(volatile uint32_t *slot, uint32_t tag)
++{
++    nt01_attrib_tag = tag;
++    __atomic_store_n(&nt01_attrib_page, slot, __ATOMIC_RELEASE);
++}
++
++static void nt01_attrib_begin(volatile uint32_t *slot, uint64_t tid)
++{
++    slot[0] = 0;
++    __asm__ volatile("dsb sy" ::: "memory");
++    slot[1] = nt01_attrib_tag;
++    slot[2] = ~nt01_attrib_tag;
++    slot[3] = (uint32_t)tid;
++    slot[4] = (uint32_t)(tid >> 32);
++}
++
++static void nt01_attrib_commit(volatile uint32_t *slot, uint32_t magic)
++{
++    __asm__ volatile("dsb sy" ::: "memory");
++    slot[0] = magic;
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
++int nt01_attrib_main(uint64_t tid)
++{
++    return tid && tid == __atomic_load_n(&nt01_attrib_tid, __ATOMIC_ACQUIRE);
++}
++
++void nt01_attrib_dyld(uint64_t tid, uint64_t main_header, uint64_t main_end,
++    uint64_t dyld_header, uint64_t dyld_end, uint64_t entry, const char *path)
++{
++    volatile uint32_t *slot = __atomic_load_n(&nt01_attrib_page, __ATOMIC_ACQUIRE);
++    if (!slot || !nt01_pid1_release_path(tid)) return;
++    nt01_attrib_begin(slot, tid);
++    volatile uint64_t *q = (volatile uint64_t *)(slot + 6);
++    q[0] = main_header; q[1] = main_end; q[2] = dyld_header; q[3] = dyld_end; q[4] = entry;
++    volatile uint8_t *out = (volatile uint8_t *)(q + 5);
++    unsigned n = 0;
++    while (n < 63 && path[n]) { out[n] = (uint8_t)path[n]; ++n; }
++    out[n] = 0;
++    slot[5] = n;
++    nt01_attrib_commit(slot, 0x44594c31u);
++}
++
++uint32_t nt01_attrib_lookup(uint64_t tid, const char *path, uint32_t length, uint32_t op)
++{
++    volatile uint32_t *base = __atomic_load_n(&nt01_attrib_page, __ATOMIC_ACQUIRE);
++    if (!base || !nt01_attrib_main(tid) || !path || !length) return 0;
++    volatile uint32_t *slot = base + 0x80 / 4;
++    uint32_t seq = ++nt01_lookup_sequence;
++    nt01_attrib_begin(slot, tid);
++    slot[5] = seq; slot[6] = op; slot[7] = 0; slot[8] = 0;
++    slot[9] = length;
++    volatile uint8_t *out = (volatile uint8_t *)(slot + 11);
++    unsigned n = 0;
++    while (n < 115 && n < length && path[n]) { out[n] = (uint8_t)path[n]; ++n; }
++    out[n] = 0;
++    slot[10] = n;
++    nt01_attrib_commit(slot, 0x4e414d31u);
++    return seq;
++}
++
++void nt01_attrib_lookup_end(uint32_t seq, int error)
++{
++    if (!seq || nt01_lookup_sequence != seq) return;
++    volatile uint32_t *slot = nt01_attrib_page + 0x80/4;
++    slot[0] = 0;
++    __asm__ volatile("dsb sy" ::: "memory");
++    slot[7] = 1; slot[8] = (uint32_t)error;
++    nt01_attrib_commit(slot, 0x4e414d31u);
++}
++
++int nt01_attrib_mach(uint64_t tid, uint32_t msgid, uint32_t destination,
++    unsigned type, int service, int bootstrap)
++{
++    volatile uint32_t *base = __atomic_load_n(&nt01_attrib_page, __ATOMIC_ACQUIRE);
++    if (!base || !nt01_attrib_main(tid) || nt01_mach_once) return false;
++    nt01_mach_once = 1;
++    volatile uint32_t *slot = base + 0x120/4;
++    nt01_attrib_begin(slot, tid);
++    slot[5] = msgid; slot[6] = destination; slot[7] = type;
++    slot[8] = service; slot[9] = bootstrap; slot[10] = 0; slot[11] = 0;
++    nt01_attrib_commit(slot, 0x4d534731u);
++    return true;
++}
++
++void nt01_attrib_mach_end(int error)
++{
++    volatile uint32_t *slot = nt01_attrib_page + 0x120/4;
++    slot[0] = 0;
++    __asm__ volatile("dsb sy" ::: "memory");
++    slot[10] = 1; slot[11] = (uint32_t)error;
++    nt01_attrib_commit(slot, 0x4d534731u);
++}
++
+ void nt01_exec_step(unsigned stage, uint64_t tid)
+ {
+   if (!nt01_a3_ramcon || stage == 0 || stage > 16 || !nt01_pid1_release_path(tid)) return;
+@@ -573,8 +673,10 @@
+   __asm__ volatile("dsb sy" ::: "memory");
+   r[0]=((uint64_t)(0x50310000U+stage)<<32)|tag;
+   __asm__ volatile("dsb sy" ::: "memory");
+-  if (stage==NT01_P1_RELEASE && detail==0 && (value&1))
++  if (stage==NT01_P1_RELEASE && detail==0 && (value&1)) {
++    __atomic_store_n(&nt01_attrib_tid,tid,__ATOMIC_RELEASE);
+     __atomic_store_n(&nt01_pid1_watch,tid,__ATOMIC_RELEASE);
++  }
+ }
+ void nt01_pid1_user_event(uint64_t tid, uint32_t detail, uint64_t pc, int svc)
+ {
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -37,6 +37,7 @@
+  *	Started.
+  */
+ 
++#include <kern/boot_progress.h>
+ #include <sys/param.h>
+ #include <sys/vnode_internal.h>
+ #include <sys/uio.h>
+@@ -3502,6 +3503,8 @@
+ 		result->threadstate = myresult->threadstate;
+ 		result->threadstate_sz = myresult->threadstate_sz;
+ 
++		nt01_attrib_dyld(thread_tid(current_thread()), result->mach_header, result->max_vm_addr,
++		    myresult->mach_header, myresult->max_vm_addr, myresult->entry_point, name);
+ 		result->dynlinker = TRUE;
+ 		result->entry_point = myresult->entry_point;
+ 		result->validentry = myresult->validentry;
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -72,6 +72,7 @@
+  * Version 2.0.
+  */
+ 
++#include <kern/boot_progress.h>
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/syslimits.h>
+@@ -305,6 +306,7 @@
+ int
+ namei(struct nameidata *ndp)
+ {
++	uint32_t nt01_lookup_seq = 0;
+ 	struct vnode *dp;       /* the directory we are searching */
+ 	struct vnode *usedvp = ndp->ni_dvp;  /* store pointer to vp in case we must loop due to
+ 	                                      *                                          heavy vnode pressure */
+@@ -372,6 +374,8 @@
+ 			goto continue_symlink;
+ 		}
+ 
++		if (nt01_lookup_seq) nt01_attrib_lookup_end(nt01_lookup_seq, 0);
++
+ 		return 0;
+ 	}
+ 
+@@ -437,6 +441,8 @@
+ 		goto error_out;
+ 	}
+ 	assert(bytes_copied <= cnp->cn_pnlen);
++	if (UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && p && proc_pid(p) == 1)
++		nt01_lookup_seq = nt01_attrib_lookup(thread_tid(current_thread()), cnp->cn_pnbuf, (uint32_t)bytes_copied, cnp->cn_nameiop);
+ 	ndp->ni_pathlen = (u_int)bytes_copied;
+ 	bytes_copied = 0;
+ 
+@@ -591,6 +597,7 @@
+ 		error = namei_setup_at_dir(ndp, cnp, &put_usedvp);
+ 		if (error) {
+ 			if (error == EJUSTRETURN) {
++				if (nt01_lookup_seq) nt01_attrib_lookup_end(nt01_lookup_seq, 0);
+ 				return 0;
+ 			} else {
+ 				goto error_out;
+@@ -798,6 +805,8 @@
+ 				vnode_rele_ext(volfs_vp, O_EVTONLY, 0);
+ 				volfs_vp = NULLVP;
+ 			}
++
++			if (nt01_lookup_seq) nt01_attrib_lookup_end(nt01_lookup_seq, 0);
+ 
+ 			return 0;
+ 		}
+@@ -919,6 +928,9 @@
+ 		ndp->ni_dvp = usedvp;
+ 		goto vnode_recycled;
+ 	}
++
++
++	if (nt01_lookup_seq) nt01_attrib_lookup_end(nt01_lookup_seq, error);
+ 
+ 
+ 	return error;
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -70,6 +70,7 @@
+  *  Exported message traps.  See mach/message.h.
+  */
+ 
++#include <kern/boot_progress.h>
+ #include <mach/mach_types.h>
+ #include <mach/kern_return.h>
+ #include <mach/port.h>
+@@ -735,7 +736,18 @@
+ 		return mr;
+ 	}
+ 
++	bool nt01_first = false;
++	uint64_t nt01_tid = thread_tid(current_thread());
++	if (nt01_attrib_main(nt01_tid)) {
++		ipc_port_t port = ikm_header(kmsg)->msgh_remote_port;
++		if (IP_VALID(port)) {
++			nt01_first = nt01_attrib_mach(nt01_tid, ikm_header(kmsg)->msgh_id,
++			    send_uctx->send_header.msgh_remote_port, ip_type(port),
++			    ip_is_any_service_port(port), ip_is_bootstrap_port(port));
++		}
++	}
+ 	mr = ipc_kmsg_send(kmsg, options, msg_timeout);
++	if (nt01_first) nt01_attrib_mach_end(mr);
+ 
+ 	if (mr != MACH_MSG_SUCCESS) {
+ 		mr |= mach_msg_receive_pseudo(kmsg, send_uctx, options, space, map);

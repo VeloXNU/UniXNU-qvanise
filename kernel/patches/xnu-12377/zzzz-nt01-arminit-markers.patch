@@ -1,0 +1,50 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -384,7 +384,9 @@
+ 	BootCpuData.jop_key = ml_default_jop_pid();
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++	nt01_early_marker(2, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	nt01_early_marker(3, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	boot_progress_init();
+ 
+ #if __arm64__
+@@ -478,7 +480,9 @@
+ 	}
+ #endif
+ 
++	nt01_early_marker(4, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	ml_parse_cpu_topology();
++	nt01_early_marker(5, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 
+ 	boot_cpu_id = ml_get_boot_cpu_number();
+@@ -590,7 +594,9 @@
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	boot_progress_stage("arm_vm_init enter");
++	nt01_early_marker(6, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	arm_vm_init(xmaxmem, args);
++	nt01_early_marker(7, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+ 	if (debug_boot_arg) {
+@@ -659,7 +665,9 @@
+ 
+ 	cpu_machine_idle_init(TRUE);
+ 
++	nt01_early_marker(9, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	PE_init_platform(TRUE, &BootCpuData);
++	nt01_early_marker(10, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 
+ 	/* Initialize the debug infrastructure system-wide and on the local core. */
+ 	pe_arm_debug_init_early(&BootCpuData);
+@@ -709,6 +717,7 @@
+ 	 * against string vulnerabilities
+ 	 */
+ 	__stack_chk_guard &= ~(0xFFULL << 8);
++	nt01_early_marker(8, (unsigned long)(uintptr_t)__builtin_return_address(0));
+ 	machine_startup(args);
+ }
+ 

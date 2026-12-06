@@ -1,0 +1,79 @@
+--- a/pexpert/arm/pe_bootargs.c
++++ b/pexpert/arm/pe_bootargs.c
+@@ -3,10 +3,76 @@
+  */
+ #include <pexpert/pexpert.h>
+ #include <pexpert/boot.h>
++#include "Nt01BootArgsCodec.h"
++
++static char     g_nt01_early_boot_args[NT01_BOOTARGS_MAX_EXPANDED] __attribute__((section("__BOOTDATA,__data"))) = {0};
++static char    *g_nt01_bootargs_ptr;
++static int      g_nt01_bootargs_status;
++static uint32_t g_nt01_bootargs_wire_len;
++static uint32_t g_nt01_bootargs_exp_len;
++
++const char *nt01_bootargs_expand_early(const char *raw);
++void nt01_bootargs_get_stats(int *status, uint32_t *wire_len, uint32_t *exp_len);
++void nt01_bootargs_install_persistent(char *buf);
++
++MARK_AS_FIXUP_TEXT const char *
++nt01_bootargs_expand_early(
++	const char *raw)
++{
++	size_t wlen = 0;
++	size_t elen = 0;
++	int rc;
++
++	if (raw == NULL) {
++		g_nt01_bootargs_status = NT01_ZBA_ERR_ARG;
++		g_nt01_bootargs_ptr = NULL;
++		return "";
++	}
++	while (wlen < NT01_BOOTARGS_MAX_WIRE && raw[wlen] != '\0') {
++		wlen++;
++	}
++	rc = nt01_bootargs_expand(raw, g_nt01_early_boot_args, sizeof(g_nt01_early_boot_args), &elen);
++	g_nt01_bootargs_status = rc;
++	g_nt01_bootargs_wire_len = (uint32_t)wlen;
++	g_nt01_bootargs_exp_len = (uint32_t)elen;
++	if (rc == NT01_ZBA_EXPANDED) {
++		g_nt01_bootargs_ptr = g_nt01_early_boot_args;
++		return g_nt01_early_boot_args;
++	}
++	g_nt01_bootargs_ptr = NULL;
++	return raw;
++}
++
++void
++nt01_bootargs_get_stats(int *status, uint32_t *wire_len, uint32_t *exp_len)
++{
++	if (status != NULL) *status = g_nt01_bootargs_status;
++	if (wire_len != NULL) *wire_len = g_nt01_bootargs_wire_len;
++	if (exp_len != NULL) *exp_len = g_nt01_bootargs_exp_len;
++}
++
++void
++nt01_bootargs_install_persistent(char *buf)
++{
++	uint32_t i;
++
++	if (buf == NULL || g_nt01_bootargs_status != NT01_ZBA_EXPANDED ||
++	    g_nt01_bootargs_exp_len >= NT01_BOOTARGS_MAX_EXPANDED) {
++		return;
++	}
++	for (i = 0; i < g_nt01_bootargs_exp_len; i++) {
++		buf[i] = g_nt01_early_boot_args[i];
++	}
++	buf[g_nt01_bootargs_exp_len] = '\0';
++	g_nt01_bootargs_ptr = buf;
++}
+ 
+ char *
+ PE_boot_args(
+ 	void)
+ {
++	if (g_nt01_bootargs_ptr != NULL) {
++		return g_nt01_bootargs_ptr;
++	}
+ 	return (char *)((boot_args *)PE_state.bootArgs)->CommandLine;
+ }

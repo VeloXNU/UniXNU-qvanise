@@ -1,0 +1,94 @@
+--- a/integration/Nt01DisplayCmdDb.cpp
++++ b/integration/Nt01DisplayCmdDb.cpp
+@@ -5,4 +5,9 @@
+ #include <libkern/c++/OSData.h>
+ #include "Nt01DisplayCmdDb.h"
++#include "Nt01WifiRails.h"
++#include <pexpert/pexpert.h>
++
++static uint32_t wifiRailBases[Nt01Wifi::railCount];
++static bool wifiRailBasesReady;
+
+ static uint32_t cnoc[5]{};
+@@ -57,4 +62,22 @@
+             finalState=DisplayCmdDb::read(bytes,DisplayCmdDb::aperture,snapshot,false,&why)==DisplayCmdDb::Status::Ok ? Ready : RejectedFormat;
+             if (finalState==Ready) {
++                unsigned wifiRails = 0;
++                if (PE_parse_boot_argn("nt01-wifi-rails", &wifiRails, sizeof(wifiRails)) && wifiRails == 1) {
++                    auto *copy = static_cast<uint8_t *>(IOMallocData(DisplayCmdDb::aperture));
++                    if (copy) {
++                        for (size_t i = 0; i < DisplayCmdDb::aperture; ++i)
++                            copy[i] = bytes[i];
++                        bool complete = true;
++                        for (unsigned i = 0; i < Nt01Wifi::railCount && complete; ++i) {
++                            QcomRpmhResource resource{};
++                            complete = qcom_cmd_db_find(copy, DisplayCmdDb::aperture,
++                                Nt01Wifi::rails[i].name, &resource) == QcomRpmhOk;
++                            wifiRailBases[i] = resource.address;
++                        }
++                        IOFreeData(copy, DisplayCmdDb::aperture);
++                        __atomic_store_n(&wifiRailBasesReady,
++                            complete && Nt01Wifi::validAddresses(wifiRailBases), __ATOMIC_RELEASE);
++                    }
++                }
+                 gpuValid=DisplayCmdDb::read(bytes,DisplayCmdDb::aperture,gpu,true,nullptr,false,true)==DisplayCmdDb::Status::Ok &&
+                     gpu.rows[0].wordCount && gpu.rows[1].wordCount;
+@@ -170,2 +193,4 @@
+ #include "../manager/Nt01DdrLease.h"
+ #include "../manager/BcmReadTransport.inc"
++
++#include "Nt01WifiPower.inc"
+--- a/manager/Nt01RpmhController.h
++++ b/manager/Nt01RpmhController.h
+@@ -35,4 +35,5 @@
+     virtual Nt01Rpmh::Status timeout(Nt01Rpmh::Ticket);
+     virtual Nt01Rpmh::Status collect(Nt01Rpmh::Transport *,unsigned,Nt01Rpmh::Completion &);
++    int qualifyWifiRails(const uint32_t *, int (*)());
+     void snapshot(uint32_t *);
+     uint32_t readActive(uint32_t *);
+--- a/WifiProbe.cpp
++++ b/WifiProbe.cpp
+@@ -1749,4 +1749,5 @@
+ // NT01 stock DT uses WLAN_EN=16, WLAN_SW_CTRL=19, PERST=94.
+ // This diagnostic reads only GCC and TLMM, which are outside the gated PCIe blocks.
++extern "C" int nt01_wifi_qualify_rails(int (*)());
+ void nt01WifiProbeThread(void *, wait_result_t) {
+     constexpr unsigned pins[] = {16, 19, 94};
+@@ -1766,4 +1767,29 @@
+     release(tlmm);
+     release(gcc);
++    unsigned rails = 0;
++    if (PE_parse_boot_argn("nt01-wifi-rails", &rails, sizeof(rails)) && rails == 1) {
++        unsigned pins = 0;
++        const bool check = PE_parse_boot_argn("nt01-wifi-pins", &pins, sizeof(pins)) && pins == 1;
++        unsigned runtime = 0;
++        if (PE_parse_boot_argn("nt01-wifi-runtime", &runtime, sizeof(runtime)) && runtime == 1) {
++            const uint8_t *firmware = nullptr;
++            size_t bytes = 0;
++            for (unsigned attempt = 0; check && attempt < 30 && !bytes; ++attempt)
++                if (pFwGet("amss.bin", &firmware, &bytes))
++                    IOSleep(500);
++            if (!check || !bytes || (!nt01WifiDmaReady() && !nt01WifiPrepareDma())) {
++                kprintf("NT01_WIFI_RUNTIME preflight failed\n");
++                return;
++            }
++            nt01WifiRuntime.requested = true;
++        }
++        const int result = nt01_wifi_qualify_rails(check ? nt01WifiPowerPins : nullptr);
++        kprintf("NT01_WIFI_POWER complete=%d\n", result);
++        if (result == Nt01Wifi::powerRuntimeOwned && nt01WifiRuntime.config.va)
++            nt01WifiFirmwareStart();
++        else if (nt01WifiRuntime.config.va)
++            nt01WifiStopEndpoint();
++        nt01WifiReleaseUnusedDma();
++    }
+ }
+
+@@ -1784,5 +1810,6 @@
+     native_wifi_stats[5] = pinWord(tlmm.va);
+     native_wifi_stats[0] = 2;
+-    if (reinterpret_cast<uintptr_t>(arg) >= 2) {bringUp(gcc, tlmm); release(tlmm); release(gcc); return;}
++    // NT01 must never apply the sheng WLAN_EN and PMIC sequence.
++    if (reinterpret_cast<uintptr_t>(arg) >= 2) {release(tlmm); release(gcc); return;}
+     if ((gdsc & (1u << 31)) && !(off & kNeeded) && mapWindow(parf, kParf, 0x3000) && mapWindow(dbi, kDbi, 0x1000)) {
+         native_wifi_stats[6] = parf.va[kParfLtssm / 4];

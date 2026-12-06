@@ -1,0 +1,30 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -231,6 +231,13 @@
+ 	.align	3
+ 	.globl EXT(_start)
+ LEXT(_start)
++	/* NT01 debug-only early marker: identity-mapped PA 0xD7F80300. */
++	mov	x16, #0x300
++	movk	x16, #0xd7f8, lsl #16
++	mov	w17, #0x3201
++	movk	w17, #0x4e54, lsl #16
++	str	w17, [x16]
++	dsb	sy
+ 	ARM64_PROLOG
+ 	b	EXT(start_first_cpu)
+ 
+@@ -472,6 +479,13 @@
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
++	/* NT01 debug-only early marker: identity-mapped PA 0xD7F80304. */
++	mov	x16, #0x304
++	movk	x16, #0xd7f8, lsl #16
++	mov	w17, #0x3202
++	movk	w17, #0x4e54, lsl #16
++	str	w17, [x16]
++	dsb	sy
+ 
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr

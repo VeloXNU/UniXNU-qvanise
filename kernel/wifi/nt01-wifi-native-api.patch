@@ -1,0 +1,237 @@
+--- a/WifiNet.cpp
++++ b/WifiNet.cpp
+@@ -84,5 +84,5 @@
+   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
+   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
+-  kAbortScan = 382,
++  kAbortScan = 382, kBeaconScanCache = 390, kCountryBandSupport = 423,
+ };
+ // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
+@@ -105,5 +105,7 @@
+ using channel = sheng_wifi_channel;
+ struct channels_list { uint32_t version, count; channel list[401]; uint32_t unused; };           // 4824 bytes
+-using scan_result = sheng_wifi_scan_result;                                                       // 0x8e8 bytes (WifiScanResult.h)
++using scan_result = sheng_wifi_scan_result;
++static_assert(sizeof(scan_result) == 0x8e8 && __builtin_offsetof(scan_result, age_ms) == 0x84,
++              "24A446 scan and beacon cache record layout");
+ struct assoc_parameters {
+   uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused[2];
+@@ -156,5 +158,6 @@
+ bool gAssocModern;
+ bool gJoinPending;
+-unsigned gScanCursor, gScanning;
++unsigned gScanCursor, gBeaconCursor, gScanning;
++uint64_t gBeaconRefreshMs;
+ // When the channels were last scanned on the air and since when the link is up (WifiScanPolicy.h), in ms of the clock that counts sleep.
+ sheng_wifi_air gAir;
+@@ -246,5 +249,40 @@
+
+ // ---- what the module tells us ----
+-void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
++void on_scan_done() {
++  __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
++  gScanCursor = 0;
++  gBeaconCursor = 0;
++  post_event(kEvScanDone, nullptr, 0);
++}
++// Settings asks for its beacon cache before requesting an active scan. Some
++// callers use a shorter age limit than the driver's general stale threshold.
++void refresh_idle_beacon_cache() {
++  nw_wifi_status current;
++  nw_wifi_status_get(&current);
++  if (!gPower || current.state != NW_STA_IDLE ||
++      __atomic_load_n(&gScanning, __ATOMIC_ACQUIRE))
++    return;
++  const uint64_t now = continuous_ms();
++  if (sheng_wifi_air_recent(__atomic_load_n(&gBeaconRefreshMs, __ATOMIC_ACQUIRE), now))
++    return;
++
++  const int count = nw_wifi_bss_count();
++  for (int i = 0; i < count; ++i) {
++    nw_bss_info record;
++    if (!nw_wifi_bss_get(i, &record) && record.age_ms < SHENG_WIFI_RESCAN_MS)
++      return;
++  }
++
++  unsigned idle = 0;
++  if (!__atomic_compare_exchange_n(&gScanning, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++    return;
++  __atomic_store_n(&gBeaconRefreshMs, now, __ATOMIC_RELEASE);
++  if (nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0)) {
++    __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
++    return;
++  }
++  log(6, "wifi-net: refreshing the idle beacon cache");
++  sheng_wifi_wake();
++}
+ // A scan answered from the cache finishes after the time a short scan takes: answered at once, the daemon asks again straight away.
+ thread_call_t gCachedScan;
+@@ -567,4 +605,46 @@
+   }
+ }
++// Use the same infrastructure channels advertised by the supported-channel request.
++constexpr uint16_t supportedFrequencies[] = {
++  2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462,
++  5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825
++};
++
++// 24A446 CoreWiFi uses separate arrays for the chanspec, primary channel,
++// optional bandwidths and regulatory attributes.
++struct channels_info {
++  uint32_t version, flags;
++  char country_code[4];
++  uint16_t count;
++  uint16_t chanspec[400];
++  uint8_t primary[400];
++  uint8_t optional_attributes[10016 - 0x4be];
++};
++static_assert(sizeof(channels_info) == 10016 &&
++              __builtin_offsetof(channels_info, chanspec) == 0xe &&
++              __builtin_offsetof(channels_info, primary) == 0x32e, "24A446 channel info layout");
++
++int answer_channels_info(apple80211req &rq) {
++  if (rq.req_len < sizeof(channels_info) || !rq.req_data) return EINVAL;
++  auto *out = static_cast<channels_info *>(IOMallocData(sizeof(channels_info)));
++  if (!out) return ENOMEM;
++  bzero(out, sizeof(*out));
++  out->version = 1;
++  country(out->country_code);
++  for (uint16_t frequency : supportedFrequencies) {
++    channel ch{};
++    fill_channel(ch, frequency);
++    const unsigned i = out->count++;
++    out->primary[i] = static_cast<uint8_t>(ch.channel);
++    // Advertise the 20 MHz primary channels without claiming optional attributes.
++    constexpr uint16_t bandwidth20 = 0x1000, band5GHz = 0xc000;
++    out->chanspec[i] = static_cast<uint16_t>(ch.channel | bandwidth20 |
++                                            (frequency >= 4900 ? band5GHz : 0));
++  }
++  const int result = copy_out(rq, out, sizeof(*out));
++  IOFreeData(out, sizeof(*out));
++  return result;
++}
++
+ int map_state(unsigned s) { switch (s) { case NW_STA_SCANNING: return 1; case NW_STA_AUTH: return 2; case NW_STA_ASSOC: case NW_STA_KEYS: return 3; case NW_STA_UP: return 4; default: return 0; } }
+
+@@ -572,4 +652,5 @@
+   nw_wifi_status st; visible_status(st);
+   const int type = rq.req_type;
++  if (!set && type == kChannelsInfo) return answer_channels_info(rq);
+   // (not on the stack: the largest answer is 4824 bytes)
+   union Out { uint8_t raw[5120]; channels_list chans; scan_result res; };
+@@ -612,6 +693,19 @@
+       }
+       { static unsigned said; if (said++ < 16) log(6, "wifi-net: scan request: scan type %u, ssid length %u, %d networks held", scanType, ssidLength, nw_wifi_bss_count()); }
+-      // The held results are asked for: the list is read from its start and no scan runs (none held yet: a scan, as for the other types).
+-      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) { gScanCursor = 0; gResultsShown = 24; return 0; }
++      if (scanType == kScanTypeCached) {
++        const int count = nw_wifi_bss_count();
++        nw_bss_info candidate;
++        for (int i = 0; i < count; ++i) {
++          if (!nw_wifi_bss_get(i, &candidate) && !sheng_wifi_held_stale(candidate.age_ms)) {
++            gScanCursor = 0;
++            gResultsShown = 24;
++            return 0;
++          }
++        }
++        // The result getter discards expired entries. Refresh the radio
++        // cache when no entry remains, just as on the first scan.
++        if (count)
++          log(6, "wifi-net: expired scan cache; starting a fresh scan");
++      }
+       // A join under way or a new link keeps the channel: off it the access point's handshake frames and the DHCP answers are missed. On
+       // a settled link the scan goes on the air unless its channels were just there (WifiScanPolicy.h). Otherwise the daemon gets the
+@@ -692,20 +786,37 @@
+   case kDriverVersion: case kHardwareVersion: { const char *v = type == kDriverVersion ? "nativewifi 1" : "WCN7850"; strlcpy(reinterpret_cast<char *>(out.raw), v, 256); return copy_out(rq, out.raw, 256); }
+   case kCountryCode: { char cc[3]; country(cc); return answer_bytes(rq, cc, 3); }   // the two letters and a NUL (the daemon asks with a 3-byte buffer)
++  case kCountryBandSupport:
++    // The enabled infrastructure channels cover 2.4 and 5 GHz. 24A446's
++    // country-band query sets bits 0 and 1 when 6 GHz is unavailable.
++    return answer_value(rq, 0x3);
+   case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));
+   case kSupportedChannels: case kHwSupportedChannels: {
+     out.chans.version = 1; unsigned n = 0;
+-    static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825 };
+-    for (uint16_t f : known) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
++    for (uint16_t f : supportedFrequencies) { fill_channel(*reinterpret_cast<channel *>(&out.chans.list[n]), f); out.chans.list[n].flags |= 0x80; n++; }
+     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
+-  case kScanResult: {
+-    // A held network that has not been heard for a minute is passed over (WifiScanPolicy.h).
+-    nw_bss_info b; const int count = nw_wifi_bss_count();
++  case kScanResult: case kBeaconScanCache: {
++    // Apple80211GetBeaconCache reads the same record as a scan result, but
++    // starts its own iteration and may apply a smaller age limit in userspace.
++    unsigned &cursor = type == kBeaconScanCache ? gBeaconCursor : gScanCursor;
++    if (type == kBeaconScanCache && !cursor)
++      refresh_idle_beacon_cache();
++    nw_bss_info b;
++    const int count = nw_wifi_bss_count();
+     do {
+-      if (gScanCursor >= static_cast<unsigned>(count) || nw_wifi_bss_get(static_cast<int>(gScanCursor), &b)) { gScanCursor = 0; return EIO; }   // after the last record
+-      gScanCursor++;
++      if (count <= 0 || cursor >= static_cast<unsigned>(count) ||
++          nw_wifi_bss_get(static_cast<int>(cursor), &b)) {
++        cursor = 0;
++        return EIO;
++      }
++      ++cursor;
+     } while (sheng_wifi_held_stale(b.age_ms));
+     fill_result(out.res, b, rq.req_len);
+-    if (gResultsShown < 24) { ++gResultsShown; log(6, "wifi-net: scan result %u: %u MHz, %d dBm, %.*s", gScanCursor, b.freq_mhz, b.signal_dbm, b.ssid_len, reinterpret_cast<const char *>(b.ssid)); }
+-    return copy_out(rq, &out.res, sizeof out.res); }
++    if (type == kScanResult && gResultsShown < 24) {
++      ++gResultsShown;
++      log(6, "wifi-net: scan result %u: %u MHz, %d dBm, %.*s",
++          cursor, b.freq_mhz, b.signal_dbm, b.ssid_len, reinterpret_cast<const char *>(b.ssid));
++    }
++    return copy_out(rq, &out.res, sizeof out.res);
++  }
+   case kCurrentNetwork: {
+     if (st.state < NW_STA_ASSOC) return ENOENT;
+@@ -765,11 +876,23 @@
+ class IONetworkInterface : public IOService { OSDeclareDefaultStructors(IONetworkInterface); };
+ OSDefineMetaClassAndStructors(IONetworkInterface, IOService);
++#include "Nt01WifiApi.inc"
++
+ // The system's network configuration and wireless daemon tell a wireless interface by its class name.
+ class IO80211Interface : public IONetworkInterface {
+   OSDeclareDefaultStructors(IO80211Interface);
+  public:
+-  IOReturn newUserClient(task_t, void *, UInt32 type, OSDictionary *, IOUserClient **) APPLE_KEXT_OVERRIDE {
+-    static unsigned said; if (said++ < 4) log(6, "wifi-net: a user client of type %u was asked for: none offered (ioctl path)", static_cast<unsigned>(type));
+-    return kIOReturnUnsupported;
++  IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *, IOUserClient **handler) APPLE_KEXT_OVERRIDE {
++    if (!handler || type != 0) return kIOReturnUnsupported;
++    if (!IO80211APIUserClient::nt01WifiClientEntitled(task)) return kIOReturnNotPermitted;
++    IO80211APIUserClient *client = OSTypeAlloc(IO80211APIUserClient);
++    if (!client || !client->initWithTask(task, security, type)) {
++      OSSafeReleaseNULL(client);
++      return kIOReturnNoMemory;
++    }
++    if (!client->attach(this)) { client->release(); return kIOReturnError; }
++    if (!client->start(this)) { client->detach(this); client->release(); return kIOReturnError; }
++    log(6, "wifi-net: native API user client opened");
++    *handler = client;
++    return kIOReturnSuccess;
+   }
+ };
+@@ -810,8 +933,9 @@
+ namespace {
+
+-IOService *publish(IOService *service, IOService *provider, const char *name) {
++IOService *publish(IOService *service, IOService *provider, const char *name, IOService **apiInterface = nullptr) {
+   if (!service || !service->attach(provider)) { OSSafeReleaseNULL(service); return nullptr; }
+   service->setName(name);
+   if (!service->start(provider)) { service->detach(provider); service->release(); return nullptr; }
++  if (apiInterface) __atomic_store_n(apiInterface, service, __ATOMIC_RELEASE);
+   service->registerService();
+   return service;
+@@ -831,6 +955,7 @@
+   if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(IFT_ETHER), 32)) { wlan->setProperty("IOInterfaceType", n); n->release(); }
+   if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { wlan->setProperty("IOInterfaceUnit", n); n->release(); }
++  wlan->setProperty("IOUserClientClass", "IO80211APIUserClient");
+   wlan->setProperty("IOBuiltin", true); wlan->setProperty("IOPrimaryInterface", true); wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
+-  if (!publish(wlan, controller, "ShengWLAN")) log(3, "wifi-net: the interface service did not start"); else wlan->release();
++  if (!publish(wlan, controller, "ShengWLAN", &nt01WifiApiInterface)) log(3, "wifi-net: the interface service did not start"); else wlan->release();
+   controller->release();
+ }

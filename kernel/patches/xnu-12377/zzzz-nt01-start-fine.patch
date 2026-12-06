@@ -1,0 +1,92 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -43,6 +43,17 @@
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
+ 
++
++
++.macro NT01_FINE off, tag
++	mov	x16, #((\off) & 0xffff)
++	movk	x16, #(((\off) >> 16) & 0xffff), lsl #16
++	mov	w17, #((\tag) & 0xffff)
++	movk	w17, #(((\tag) >> 16) & 0xffff), lsl #16
++	str	w17, [x16]
++	dc	civac, x16
++	dsb	sy
++.endm
+ 
+ .macro MSR_VBAR_EL1_X0
+ #if defined(KERNEL_INTEGRITY_KTRR)
+@@ -500,12 +511,14 @@
+ 	MSR_VBAR_EL1_X0
+ 
+ 
+-	// Get the kernel memory parameters from the boot args
++	// Get the kernel memory parameters from the boot args	NT01_FINE 0xD7F80310, 0x4e543211
++
+ 	ldr		x22, [x20, BA_VIRT_BASE]			// Get the kernel virt base
+ 	ldr		x23, [x20, BA_PHYS_BASE]			// Get the kernel phys base
+ 	ldr		x24, [x20, BA_MEM_SIZE]				// Get the physical memory size
+ 	adrp	x25, EXT(bootstrap_pagetables)@page	// Get the start of the page tables
+ 	ldr		x26, [x20, BA_BOOT_FLAGS]			// Get the kernel boot flags
++	NT01_FINE 0xD7F80314, 0x4e543212
+ 
+ 	// Clear the registers that will be used to store the userspace thread pointer and CPU number.
+ 	// We may not actually be booting from ordinal CPU 0, so this register will be updated
+@@ -535,6 +548,7 @@
+ 	sub		x0, x0, x23
+ 	msr		SPSel, #0							// Set SP_EL0 to interrupt stack
+ 	mov		sp, x0
++	NT01_FINE 0xD7F80318, 0x4e543213
+ 
+ 	// Load address to the C init routine into link register
+ 	adrp	lr, EXT(arm_init)@page
+@@ -562,6 +576,7 @@
+ 	str		x0, [x1], #(1 << TTE_SHIFT)			//   Invalidate and advance
+ 	subs	x2, x2, #1							//   entries--
+ 	b.ne	Linvalidate_bootstrap				// } while (entries != 0)
++	NT01_FINE 0xD7F8031c, 0x4e543214
+ 
+ 	/*
+ 	 * In order to reclaim memory on targets where TZ0 (or some other entity)
+@@ -592,6 +607,7 @@
+ 	add		x0, x0, x1							// base is kernel link address + slide
+ 
+ Lkernelcache_base_found:
++	NT01_FINE 0xD7F80324, 0x4e543216
+ 	/*
+ 	 * Adjust physical and virtual base addresses to account for physical
+ 	 * memory preceeding xnu Mach-O header
+@@ -648,6 +664,7 @@
+ Lbootstrap_tables_ready:
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
++	NT01_FINE 0xD7F80320, 0x4e543215
+ 
+ 
+ 	b		common_start
+@@ -697,6 +714,7 @@
+ 	add		x0, x25, PGBYTES
+ 	and		x0, x0, #(TTBR_BADDR_MASK)
+ 	MSR_TTBR1_EL1_X0
++	NT01_FINE 0xD7F80328, 0x4e543217
+ 
+ 	// Set up MAIR attr0 for normal memory, attr1 for device memory
+ 	mov		x0, xzr
+@@ -777,6 +795,7 @@
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++	NT01_FINE 0xD7F8032c, 0x4e543218
+ 
+ #if !VMAPPLE
+ 	MOV64	x1, SCTLR_EL1_DEFAULT
+@@ -844,6 +863,7 @@
+ 
+ 	// Return to arm_init()
+ 	ret
++	NT01_FINE 0xD7F80330, 0x4e543219
+ 
+ Ltrampoline:
+ 	// Load VA of the trampoline

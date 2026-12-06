@@ -1,0 +1,227 @@
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -20,6 +20,8 @@
+ void nt01_attrib_mach_end(int);
+ int nt01_attrib_rpc(uint64_t, uint32_t, unsigned);
+ void nt01_attrib_rpc_end(int);
++void nt01_time_note(unsigned,uint32_t,uint32_t,const char *);
++int nt01_time_is_init(void);
+ int nt01_pid1_release_path(uint64_t);
+ void nt01_pid1_user_event(uint64_t, uint32_t, uint64_t, int);
+ enum nt01_vfs_stage {
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -572,6 +572,44 @@
+     return tid && tid == __atomic_load_n(&nt01_attrib_tid, __ATOMIC_ACQUIRE);
+ }
+ 
++/* A single bounded first/last record per observed lifecycle event. All event
++ * ticks are mach_absolute_time(). Delta ordering is used only within one boot.
++ * Labels are short paths, registered OID names or provider classes, never payloads. */
++enum { NTS_KINDS=18, NTS_WORDS=16, NTS_HEAD=16 };
++struct nts_pair { uint32_t lock,count,miss; uint32_t first[NTS_WORDS],last[NTS_WORDS]; };
++static struct nts_pair nts_events[NTS_KINDS];
++static volatile uint32_t *nts_destination;
++static unsigned nts_tag,nts_frozen;
++void nt01_time_attach(volatile uint32_t *dst,uint32_t tag){
++    if (!dst||!tag||nts_destination)return;
++    for(unsigned i=0;i<1024;i++)dst[i]=0;
++    nts_tag=tag;dst[1]=tag;dst[2]=~tag;dst[3]=1;dst[4]=NTS_KINDS;dst[5]=NTS_WORDS;
++    __atomic_store_n(&nts_destination,dst,__ATOMIC_RELEASE);
++}
++void nt01_time_note(unsigned k,uint32_t a,uint32_t b,const char *label){
++    if(k>=NTS_KINDS||__atomic_load_n(&nts_frozen,__ATOMIC_ACQUIRE))return;
++    struct nts_pair *q=&nts_events[k];
++    if(__atomic_exchange_n(&q->lock,1,__ATOMIC_ACQUIRE)){__atomic_fetch_add(&q->miss,1,__ATOMIC_RELAXED);return;}
++    uint64_t ticks=mach_absolute_time(),tid=current_thread()?thread_tid(current_thread()):0;
++    uint32_t v[NTS_WORDS]={0};v[0]=++q->count;v[1]=ticks;v[2]=ticks>>32;v[3]=tid;v[4]=tid>>32;v[5]=a;v[6]=b;
++    unsigned n=0;if(label)for(;n<(NTS_WORDS-8)*4-1 && label[n];n++)((char *)(v+8))[n]=label[n];v[7]=n;
++    if(v[0]==1)__builtin_memcpy(q->first,v,sizeof(v));__builtin_memcpy(q->last,v,sizeof(v));
++    __atomic_store_n(&q->lock,0,__ATOMIC_RELEASE);
++}
++int nt01_time_is_init(void){uint64_t tid=__atomic_load_n(&nt01_attrib_tid,__ATOMIC_ACQUIRE);return tid && current_thread() && tid==thread_tid(current_thread());}
++void nt01_time_freeze(void){
++    if(__atomic_exchange_n(&nts_frozen,1,__ATOMIC_ACQ_REL))return;
++    volatile uint32_t *dst=__atomic_load_n(&nts_destination,__ATOMIC_ACQUIRE);
++    if(!dst)return;
++    for(unsigned k=0;k<NTS_KINDS;k++){
++        struct nts_pair *q=&nts_events[k];volatile uint32_t *r=dst+NTS_HEAD+k*(2*NTS_WORDS+3);
++        if(__atomic_load_n(&q->lock,__ATOMIC_ACQUIRE)){r[2]=1;continue;}
++        r[0]=q->count;r[1]=__atomic_load_n(&q->miss,__ATOMIC_RELAXED);
++        for(unsigned j=0;j<NTS_WORDS;j++){r[3+j]=q->first[j];r[3+NTS_WORDS+j]=q->last[j];}
++    }
++    extern void nt01_aes_dump(volatile uint32_t *,uint32_t);nt01_aes_dump(dst+992,nts_tag);dst[6]=1;dst[7]=1024;__asm__ volatile("dsb sy":::"memory");dst[0]=0x53545631;
++}
++
+ void nt01_attrib_dyld(uint64_t tid, uint64_t main_header, uint64_t main_end,
+     uint64_t dyld_header, uint64_t dyld_end, uint64_t entry, const char *path)
+ {
+@@ -594,6 +632,7 @@
+     if (!base || !nt01_attrib_main(tid) || !path || !length) return 0;
+     volatile uint32_t *slot = base + 0x80 / 4;
+     uint32_t seq = ++nt01_lookup_sequence;
++    char ntsPath[32]={};unsigned ntsN=0;while(ntsN+1<sizeof(ntsPath)&&ntsN<length&&path[ntsN]){ntsPath[ntsN]=path[ntsN];++ntsN;}nt01_time_note(4,seq,op,ntsPath);
+     nt01_attrib_begin(slot, tid);
+     slot[5] = seq; slot[6] = op; slot[7] = 0; slot[8] = 0;
+     slot[9] = length;
+@@ -609,6 +648,7 @@
+ void nt01_attrib_lookup_end(uint32_t seq, int error)
+ {
+     if (!seq || nt01_lookup_sequence != seq) return;
++    nt01_time_note(5,seq,(uint32_t)error,NULL);
+     volatile uint32_t *slot = nt01_attrib_page + 0x80/4;
+     slot[0] = 0;
+     __asm__ volatile("dsb sy" ::: "memory");
+@@ -620,6 +660,7 @@
+ {
+     static unsigned once;
+     volatile uint32_t *base = __atomic_load_n(&nt01_attrib_page, __ATOMIC_ACQUIRE);
++    if(base && nt01_attrib_main(tid))nt01_time_note(7,msgid,type,NULL);
+     if (!base || !nt01_attrib_main(tid) || once) return 0;
+     once = 1;
+     volatile uint32_t *slot = base + 0x150 / 4;
+@@ -641,6 +682,7 @@
+     unsigned type, int service, int bootstrap)
+ {
+     volatile uint32_t *base = __atomic_load_n(&nt01_attrib_page, __ATOMIC_ACQUIRE);
++    if(base && nt01_attrib_main(tid))nt01_time_note(6,msgid,destination,NULL);
+     if (!base || !nt01_attrib_main(tid) || nt01_mach_once) return false;
+     nt01_mach_once = 1;
+     volatile uint32_t *slot = base + 0x120/4;
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -22,6 +22,7 @@
+ #include <sys/proc_internal.h>
+ #include <sys/syscall.h>
+ #include <sys/systm.h>
++#include <kern/boot_progress.h>
+ #include <sys/user.h>
+ #include <sys/errno.h>
+ #include <sys/kdebug.h>
+@@ -126,6 +127,7 @@
+ 
+ 	uthread->uu_flag |= UT_NOTCANCELPT;
+ 	uthread->syscall_code = code;
++	if((code==202||code==274)&&nt01_time_is_init())nt01_time_note(0,code,0,NULL);
+ 
+ 	uthread->uu_rval[0] = 0;
+ 
+@@ -207,6 +209,7 @@
+ 	arm_prepare_syscall_return(callp, state, uthread, error);
+ 
+ 	uthread->uu_flag &= ~UT_NOTCANCELPT;
++	if((code==202||code==274)&&nt01_time_is_init())nt01_time_note(1,code,(uint32_t)error,NULL);
+ 	uthread->syscall_code = 0;
+ 
+ 	if (uthread->uu_lowpri_window) {
+@@ -267,6 +270,7 @@
+ 	arm_prepare_syscall_return(callp, regs, uthread, error);
+ 
+ 	uthread->uu_flag &= ~UT_NOTCANCELPT;
++	if((code==202||code==274)&&nt01_time_is_init())nt01_time_note(1,code,(uint32_t)error,NULL);
+ 	uthread->syscall_code = 0;
+ 
+ 	if (uthread->uu_lowpri_window) {
+--- a/bsd/kern/kern_newsysctl.c
++++ b/bsd/kern/kern_newsysctl.c
+@@ -76,6 +76,7 @@
+ #include <sys/proc_internal.h>
+ #include <sys/kauth.h>
+ #include <sys/systm.h>
++#include <kern/boot_progress.h>
+ #include <sys/sysproto.h>
+ #include <sys/variant_internal.h>
+ 
+@@ -1961,11 +1962,13 @@
+ 	    ptrauth_function_pointer_type_discriminator(typeof(oid_handler)));
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++	if(nt01_time_is_init())nt01_time_note(2,oid->oid_number,(uint32_t)namelen,oid->oid_name);
+ 	if ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {
+ 		i = oid_handler(oid, name + indx, (int)(namelen - indx), req);
+ 	} else {
+ 		i = oid_handler(oid, oid->oid_arg1, oid->oid_arg2, req);
+ 	}
++	if(nt01_time_is_init())nt01_time_note(3,oid->oid_number,(uint32_t)i,oid->oid_name);
+ 	error = i;
+ 
+ 	if (unlocked_node_found) {
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -1040,6 +1040,23 @@
+  * Register instance - publish it for matching
+  */
+ 
++extern "C" void nt01_time_note(unsigned,uint32_t,uint32_t,const char *);
++static thread_t nts_image_workers[2];
++static unsigned nts_img_kind(IOService *s){
++    const char *n=s&&s->getMetaClass()?s->getMetaClass()->getClassName():nullptr;
++    return n&& !strcmp(n,"AppleImage4")?1:n&& !strcmp(n,"Image4")?2:0;
++}
++static void nts_img_wait(OSDictionary *dict,bool returning,bool found){
++    if(!dict)return;
++    thread_t t=current_thread();
++    unsigned idx=0;
++    for(unsigned i=0;i<2;i++)if(__atomic_load_n(&nts_image_workers[i],__ATOMIC_ACQUIRE)==t){idx=i+1;break;}
++    if(!idx)return;
++    auto name=OSDynamicCast(OSString,dict->getObject(gIOProviderClassKey));
++    if(!name)name=OSDynamicCast(OSString,dict->getObject(gIONameMatchKey));
++    nt01_time_note(returning?14:13,idx,found,name?name->getCStringNoCopy():nullptr);
++}
++
+ void
+ IOService::registerService( IOOptionBits options )
+ {
+@@ -1097,6 +1114,7 @@
+ 		IOLog( "%s\n", path );
+ 	}
+ 
++	unsigned ntsKind=nts_img_kind(this); if(ntsKind)nt01_time_note(ntsKind==1?10:17,ntsKind,(uint32_t)getRegistryEntryID(),getName());
+ 	startMatching( options );
+ }
+ 
+@@ -5118,7 +5136,10 @@
+ 	service->__patchProperties();
+ #endif /* DEBUG || DEVELOPMENT */
+ 
++    unsigned ntsKind=nts_img_kind(service);
++    if(ntsKind){__atomic_store_n(&nts_image_workers[ntsKind-1],current_thread(),__ATOMIC_RELEASE);nt01_time_note(ntsKind==1?8:11,ntsKind,(uint32_t)getRegistryEntryID(),getName());}
+ 	ok = service->start(this);
++    if(ntsKind){nt01_time_note(ntsKind==1?9:12,ntsKind,ok,service->getName());__atomic_store_n(&nts_image_workers[ntsKind-1],(thread_t)nullptr,__ATOMIC_RELEASE);}
+ 
+ 	if (recordTime) {
+ 		clock_get_uptime(&endTime);
+@@ -6723,6 +6744,7 @@
+ 		return NULL;
+ 	}
+ 
++	nts_img_wait(matching,false,false);
+ 	result = NULL;
+ 	cancelArgs.ref = &result;
+ 	cancelArgs.canceled = false;
+@@ -6811,6 +6833,7 @@
+ 		notify->remove(); // dequeues
+ 	}
+ 
++	nts_img_wait(matching,true,result!=nullptr);
+ 	OSSafeReleaseNULL(cancellationHandler);
+ 
+ 	return result;
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -103,6 +103,7 @@
+ #include <kern/sched_common.h>
+ #include <kern/sched_rt.h>
+ #include <kern/sched.h>
++#include <kern/boot_progress.h>
+ #include <kern/sfi.h>
+ #include <kern/syscall_subr.h>
+ #include <kern/task.h>
+@@ -3881,6 +3882,7 @@
+ 	thread_t        new_thread;
+ 	spl_t           s;
+ 
++	if(nt01_time_is_init() && (current_thread()->state&TH_WAIT))nt01_time_note(15,(uint32_t)reason,current_thread()->state,NULL);
+ 	s = splsched();
+ 
+ 	processor = current_processor();

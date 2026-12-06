@@ -1,0 +1,195 @@
+diff --git a/QcomUsbControl.h b/QcomUsbControl.h
+index 2571925..0880cc5 100644
+--- a/QcomUsbControl.h
++++ b/QcomUsbControl.h
+@@ -8,6 +8,7 @@
+
+ #include <stddef.h>
+ #include <stdint.h>
++#include "Nt01UsbTouch.h"
+
+ /* The newline is part of the 128-byte request-frame ceiling. */
+ #define SXNU_CONTROL_FRAME_BYTES 128u
+@@ -25,7 +26,9 @@ enum sxnu_control_verb {
+     SXNU_CONTROL_VERB_STATUS,
+     SXNU_CONTROL_VERB_REBOOT,
+     SXNU_CONTROL_VERB_SCREENSHOT,
+-    SXNU_CONTROL_VERB_SHOTNEXT
++    SXNU_CONTROL_VERB_SHOTNEXT,
++    SXNU_CONTROL_VERB_TOUCH,
++    SXNU_CONTROL_VERB_JOIN
+ };
+
+ struct sxnu_control_frame {
+@@ -33,6 +36,8 @@ struct sxnu_control_frame {
+     uint32_t seq;
+     uint32_t crc;
+     enum sxnu_control_verb verb;
++    struct Nt01UsbTouch touch;
++    struct Nt01UsbWifiJoin join;
+ };
+
+ struct sxnu_control_parser {
+@@ -128,6 +133,8 @@ sxnu_control_verb_name(enum sxnu_control_verb verb)
+     case SXNU_CONTROL_VERB_REBOOT: return "REBOOT";
+     case SXNU_CONTROL_VERB_SCREENSHOT: return "SCREENSHOT";
+     case SXNU_CONTROL_VERB_SHOTNEXT: return "SHOTNEXT";
++    case SXNU_CONTROL_VERB_TOUCH: return "TOUCH";
++    case SXNU_CONTROL_VERB_JOIN: return "JOIN";
+     default: return "";
+     }
+ }
+@@ -206,17 +213,51 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
+     if (cursor == verb_start || cursor >= bytes) return 0;
+     verb_bytes = cursor - verb_start;
+     verb = sxnu_control_parse_verb(p + verb_start, verb_bytes);
+-    if (verb == SXNU_CONTROL_VERB_INVALID) return 0;
++    struct Nt01UsbTouch touch = {0, 0, 0, 0, 0};
++    const uint8_t *token = p + verb_start;
++    if (verb_bytes == 26u && token[0] == 'T' && token[1] == 'O' &&
++        token[2] == 'U' && token[3] == 'C' && token[4] == 'H' && token[5] == ':') {
++        uint16_t *coordinates[] = {&touch.x0, &touch.y0, &touch.x1, &touch.y1, &touch.frames};
++        for (size_t i = 0; i < sizeof(coordinates) / sizeof(coordinates[0]); ++i) {
++            uint64_t value;
++            if (!sxnu_control_parse_hex(token + 6u + i * 4u, 4u, &value))
++                return 0;
++            *coordinates[i] = (uint16_t)value;
++        }
++        if (!nt01_usb_touch_valid(&touch)) return 0;
++        verb = SXNU_CONTROL_VERB_TOUCH;
++    }
++    const int is_join = verb_bytes >= 9u && token[0] == 'J' && token[1] == 'O' &&
++        token[2] == 'I' && token[3] == 'N' && token[4] == ':';
++    if (verb == SXNU_CONTROL_VERB_INVALID && !is_join) return 0;
+     cursor++;
+     crc_start = cursor;
+     if (crc_start > bytes || bytes - crc_start != SXNU_CONTROL_CRC_HEX) return 0;
+     if (!sxnu_control_parse_hex(p + crc_start, SXNU_CONTROL_CRC_HEX, &crc)) return 0;
+     if ((uint32_t)crc != sxnu_control_crc32(line, crc_start - 1u)) return 0;
+
++    if (is_join) {
++        uint64_t ssid_bytes, key_bytes;
++        if (!sxnu_control_parse_hex(token + 5u, 2u, &ssid_bytes) ||
++            !sxnu_control_parse_hex(token + 7u, 2u, &key_bytes) ||
++            ssid_bytes == 0 || ssid_bytes > 32u || key_bytes < 8u ||
++            ssid_bytes + key_bytes > sizeof(frame->join.bytes) ||
++            verb_bytes != 9u + (ssid_bytes + key_bytes) * 2u) return 0;
++        for (size_t i = 0; i < ssid_bytes + key_bytes; ++i) {
++            uint64_t byte;
++            if (!sxnu_control_parse_hex(token + 9u + i * 2u, 2u, &byte) ||
++                (i >= ssid_bytes && (byte < 0x20u || byte > 0x7eu))) return 0;
++            frame->join.bytes[i] = (uint8_t)byte;
++        }
++        frame->join.ssidBytes = (uint8_t)ssid_bytes;
++        frame->join.keyBytes = (uint8_t)key_bytes;
++        verb = SXNU_CONTROL_VERB_JOIN;
++    }
+     frame->session = session;
+     frame->seq = (uint32_t)seq;
+     frame->crc = (uint32_t)crc;
+     frame->verb = verb;
++    frame->touch = touch;
+     return 1;
+ }
+
+@@ -239,7 +280,7 @@ sxnu_control_accept(const struct sxnu_control_state *state,
+ {
+     if (!state || !frame) return SXNU_CONTROL_VERB_INVALID;
+     if (frame->verb < SXNU_CONTROL_VERB_HELLO ||
+-        frame->verb > SXNU_CONTROL_VERB_SHOTNEXT) return SXNU_CONTROL_VERB_INVALID;
++        frame->verb > SXNU_CONTROL_VERB_JOIN) return SXNU_CONTROL_VERB_INVALID;
+     if (frame->verb == SXNU_CONTROL_VERB_HELLO)
+         return frame->session == 0 && frame->seq == 0 ?
+                SXNU_CONTROL_VERB_HELLO : SXNU_CONTROL_VERB_INVALID;
+@@ -255,7 +296,7 @@ sxnu_control_commit(struct sxnu_control_state *state,
+                     enum sxnu_control_verb accepted)
+ {
+     if (!state || !frame || accepted < SXNU_CONTROL_VERB_HELLO ||
+-        accepted > SXNU_CONTROL_VERB_SHOTNEXT || frame->verb != accepted) return 0;
++        accepted > SXNU_CONTROL_VERB_JOIN || frame->verb != accepted) return 0;
+     if (accepted == SXNU_CONTROL_VERB_HELLO)
+         return frame->session == 0 && frame->seq == 0;
+     if (!state->session || frame->seq == 0 || frame->session != state->session ||
+diff --git a/QcomXnuUsbDebug.c b/QcomXnuUsbDebug.c
+index 4401c99..1fccf1f 100644
+--- a/QcomXnuUsbDebug.c
++++ b/QcomXnuUsbDebug.c
+@@ -1240,6 +1240,11 @@ static size_t control_reply_reboot(char *reply, size_t capacity,
+         !sxnu_control_writer_text(&writer, reason)) return 0;
+     return sxnu_control_reply_finish(&writer);
+ }
++extern int nt01_usb_touch_reserve(const struct Nt01UsbTouch *);
++extern void nt01_usb_touch_finish(int);
++extern int nt01_usb_wifi_join_reserve(const struct Nt01UsbWifiJoin *);
++extern void nt01_usb_wifi_join_finish(int);
++
+ static void control_handle_frame(const struct sxnu_control_frame *frame,
+                                  const struct qcom_usb_debug_status *status,
+                                  uint32_t generation)
+@@ -1249,6 +1254,8 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     size_t reply_bytes = 0;
+     int queued = 0;
+     int reboot_accepted = 0;
++    int touch_reserved = 0;
++    int join_reserved = 0;
+     size_t shot_bytes = 0;
+
+     if (accepted == SXNU_CONTROL_VERB_INVALID) {
+@@ -1265,6 +1272,20 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     case SXNU_CONTROL_VERB_STATUS:
+         reply_bytes = control_reply_status(reply, sizeof(reply), frame, status);
+         break;
++    case SXNU_CONTROL_VERB_JOIN: {
++        const int reservation = nt01_usb_wifi_join_reserve(&frame->join);
++        join_reserved = reservation > 0;
++        reply_bytes = control_reply_reboot(reply, sizeof(reply), frame,
++            join_reserved ? "OK" : "ERR", join_reserved ? "queued" : reservation < 0 ? "unavailable" : "busy");
++        break;
++    }
++    case SXNU_CONTROL_VERB_TOUCH: {
++        const int reservation = nt01_usb_touch_reserve(&frame->touch);
++        touch_reserved = reservation > 0;
++        reply_bytes = control_reply_reboot(reply, sizeof(reply), frame,
++            touch_reserved ? "OK" : "ERR", touch_reserved ? "queued" : reservation < 0 ? "unavailable" : "busy");
++        break;
++    }
+ #if QUD_ENABLE_SCREENSHOT
+     case SXNU_CONTROL_VERB_SCREENSHOT: {
+         struct qcom_usb_screenshot_info info;
+@@ -1347,14 +1368,20 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+         return;
+     }
+     if (!reply_bytes) {
++        if (touch_reserved) nt01_usb_touch_finish(0);
++        if (join_reserved) nt01_usb_wifi_join_finish(0);
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         return;
+     }
+     queued = control_reply_queue(reply, reply_bytes) == reply_bytes;
+     if (!queued || !sxnu_control_commit(&usb_control_context.state, frame, accepted)) {
++        if (touch_reserved) nt01_usb_touch_finish(0);
++        if (join_reserved) nt01_usb_wifi_join_finish(0);
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         return;
+     }
++    if (touch_reserved) nt01_usb_touch_finish(1);
++    if (join_reserved) nt01_usb_wifi_join_finish(1);
+ #if QUD_ENABLE_SCREENSHOT
+     if (shot_bytes) (void)qcom_usb_shot_commit(shot_bytes);
+ #endif
+@@ -1385,11 +1412,14 @@ static void control_service(const uint8_t *bytes, size_t count, uint32_t generat
+         int complete = sxnu_control_parser_feed(&usb_control_context.parser, bytes[i], line,
+                                                  sizeof(line), &line_bytes);
+         if (complete > 0) {
+-            struct sxnu_control_frame frame;
++            struct sxnu_control_frame frame = {0};
+             if (sxnu_control_parse(line, line_bytes, &frame))
+                 control_handle_frame(&frame, status, generation);
+             else
+                 (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
++            nt01_usb_join_clear(&frame.join, sizeof(frame.join));
++            nt01_usb_join_clear(line, sizeof(line));
++            nt01_usb_join_clear(usb_control_context.parser.line, sizeof(usb_control_context.parser.line));
+         } else if (complete < 0) {
+             (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         }

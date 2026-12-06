@@ -1,0 +1,16 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -823,6 +823,13 @@
+ 	mov	x3, #0x609
+ 	orr	x17, x17, x3
+ 	str	x17, [x2, x1]
++	/* NT01 debug-only: also map the 0xD7F80000 2MiB tag block identity. */
++	movz	x1, #0xcb
++	lsl	x1, x1, #3
++	movz	x17, #0xd7f8, lsl #16
++	mov	x3, #0x609
++	orr	x17, x17, x3
++	str	x17, [x2, x1]
+ 	dc	civac, x2
+ 	dsb	sy
+ 9901:

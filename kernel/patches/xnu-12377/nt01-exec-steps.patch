@@ -1,0 +1,93 @@
+--- a/osfmk/kern/boot_progress.h
++++ b/osfmk/kern/boot_progress.h
+@@ -10,6 +10,7 @@
+ };
+ extern uint64_t nt01_pid1_watch;
+ void nt01_pid1_record(unsigned, uint64_t, uint32_t, uint64_t);
++void nt01_exec_step(unsigned stage, uint64_t tid);
+ int nt01_pid1_release_path(uint64_t);
+ void nt01_pid1_user_event(uint64_t, uint32_t, uint64_t, int);
+ enum nt01_vfs_stage {
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -539,6 +539,18 @@
+ {
+   return tid && tid == nt01_pid1_bootstrap_tid && nt01_pid1_path == 1;
+ }
++void nt01_exec_step(unsigned stage, uint64_t tid)
++{
++  if (!nt01_a3_ramcon || stage == 0 || stage > 16 || !nt01_pid1_release_path(tid)) return;
++  static uint32_t mask;
++  volatile uint32_t *s=nt01_a3_ramcon+0xc40/4;
++  uint32_t tag=nt01_a3_ramcon[0x1f0/4];
++  s[0]=0; __asm__ volatile("dsb sy" ::: "memory");
++  mask |= 1U<<(stage-1);
++  s[1]=tag; s[2]=~tag; s[3]=stage; s[4]=mask; s[5]=(uint32_t)tid; s[6]=(uint32_t)(tid>>32);
++  __asm__ volatile("dsb sy" ::: "memory"); s[0]=0x45585335;
++  __asm__ volatile("dsb sy" ::: "memory");
++}
+ void nt01_pid1_record(unsigned stage, uint64_t tid, uint32_t detail, uint64_t value)
+ {
+   if (!nt01_a3_ramcon || !tid || stage < 1 || stage > NT01_P1_USER_SVC) return;
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6221,7 +6221,9 @@
+ 	}
+ 
+ 	if (!error) {
++		nt01_exec_step(1, thread_tid(current_thread()));
+ 		p = proc_exec_switch_task(current_proc(), p, old_task, new_task, imgp, &inherit);
++		nt01_exec_step(2, thread_tid(current_thread()));
+ 		/* proc ref returned */
+ 		should_release_proc_ref = TRUE;
+ 	}
+@@ -6232,20 +6234,26 @@
+ 		exec_done = TRUE;
+ 		assert(imgp->ip_new_thread != NULL);
+ 
++		nt01_exec_step(3, thread_tid(current_thread()));
+ 		exec_resettextvp(p, imgp);
+-
++		nt01_exec_step(4, thread_tid(current_thread()));
++
++		nt01_exec_step(5, thread_tid(current_thread()));
+ 		vm_map_setup(get_task_map(new_task), new_task);
++		nt01_exec_step(6, thread_tid(current_thread()));
+ 
+ 		/*
+ 		 * Set starting EXC_GUARD behavior for task now that platform
+ 		 * and platform restrictions bits are set.
+ 		 */
++		nt01_exec_step(7, thread_tid(current_thread()));
+ 		task_set_exc_guard_default(new_task,
+ 		    proc_best_name(p),
+ 		    strlen(proc_best_name(p)),
+ 		    proc_is_simulated(p),
+ 		    proc_platform(p),
+ 		    proc_sdk(p));
++		nt01_exec_step(8, thread_tid(current_thread()));
+ 
+ 		/*
+ 		 * Between proc_exec_switch_task and ipc_task_enable, there is a
+@@ -6257,15 +6265,21 @@
+ 		 * Must enable after resettextvp so that task port policies are not evaluated
+ 		 * until the csblob in the textvp is accurately reflected.
+ 		 */
++		nt01_exec_step(9, thread_tid(current_thread()));
+ 		task_set_ctrl_port_default(new_task, imgp->ip_new_thread);
++		nt01_exec_step(10, thread_tid(current_thread()));
+ 
+ 		/*
+ 		 * Enable new task IPC access if exec_activate_image() returned an
+ 		 * active task. (Checks active bit in ipc_task_enable() under lock).
+ 		 * Similarly, this must happen after resettextvp.
+ 		 */
++		nt01_exec_step(11, thread_tid(current_thread()));
+ 		ipc_task_enable(new_task);
++		nt01_exec_step(12, thread_tid(current_thread()));
++		nt01_exec_step(13, thread_tid(current_thread()));
+ 		error = process_signature(p, imgp);
++		nt01_exec_step(14, thread_tid(current_thread()));
+ 		if (nt01_pid1_release_path(thread_tid(current_thread())))
+ 			nt01_pid1_record(NT01_P1_SIGNATURE,thread_tid(current_thread()),(uint32_t)error,thread_tid(imgp->ip_new_thread));
+ 	}

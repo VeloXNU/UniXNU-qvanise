@@ -1,0 +1,55 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -349,7 +349,23 @@
+ void
+ arm_init(
+ 	boot_args       *args)
++{
++
++/* NT01 debug-only TCR/flush observation records (identity PA). */
++__attribute__((no_instrument_function))
++static void
++nt01_tcr_record(unsigned int idx)
+ {
++	volatile uint64_t *s = (volatile uint64_t *)(uintptr_t)(0xD7F80400ULL + (uint64_t)idx * 32);
++	uint64_t ticks;
++	__asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
++	s[0] = 0x4e543301ULL;
++	s[1] = idx;
++	s[2] = (uint64_t)(uintptr_t)__builtin_return_address(0);
++	s[3] = ticks;
++	__asm__ volatile("dc civac, %0" :: "r"((uintptr_t)s) : "memory");
++	__asm__ volatile("dsb sy" ::: "memory");
++}
+ 	unsigned int    maxmem;
+ 	uint32_t        memsize;
+ 	uint64_t        xmaxmem;
+@@ -357,10 +373,28 @@
+ 	DTEntry chosen = NULL;
+ 	unsigned int dt_entry_size = 0;
+ 
++	{
++		volatile uint64_t *t = (volatile uint64_t *)(uintptr_t)0xD7F80520ULL;
++		uint64_t v;
++		__asm__ volatile("mrs %0, tcr_el1" : "=r"(v));
++		t[0] = v;
++		t[1] = (uint64_t)TCR_EL1_KVA_ENTRY;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++	nt01_tcr_record(38);
+ #if T0SZ_USER != T0SZ_BOOT
+ 	/* Final TTBR0 size before the first pointer is signed (see TCR_EL1_KVA_ENTRY). */
+ 	set_tcr(TCR_EL1_KVA_ENTRY);
++	nt01_tcr_record(39);
+ 	flush_core_tlb();
++	{
++		volatile uint64_t *t = (volatile uint64_t *)(uintptr_t)0xD7F80520ULL;
++		uint64_t v;
++		__asm__ volatile("mrs %0, tcr_el1" : "=r"(v));
++		t[2] = v;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++	nt01_tcr_record(40);
+ #endif /* T0SZ_USER != T0SZ_BOOT */
+ 
+ 	arm_slide_rebase_and_sign_image();

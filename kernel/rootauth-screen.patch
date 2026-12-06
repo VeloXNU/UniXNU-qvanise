@@ -1,0 +1,21 @@
+--- a/device/drivers/ShengUfs/Nt01MountedIdentity.h
++++ b/device/drivers/ShengUfs/Nt01MountedIdentity.h
+@@ -69,3 +69,2 @@
+ }
+-#include "Nt01RootScreen.h"
+ extern "C" {
+@@ -148,3 +147,2 @@
+     logPage = reinterpret_cast<volatile uint32_t *>(ml_io_map_wcomb(0xd7fb2000ULL,0x1000));
+-  if (step == 2) Nt01RootScreen::prepare();
+   if (logPage && (step == 2 || step == 4))
+@@ -201,4 +199,2 @@
+   if (step == 4 && logPage) nt01_set_panic_ram(logPage+0x200/4,r[1]);
+-  if (step == 4)
+-    Nt01RootScreen::finish(logPage ? logPage+0x200/4 : nullptr, logPage ? logPage+0x900/4 : nullptr, r[1], status);
+   // Report what the kernel saw, independently of what the camera captures.
+@@ -215,3 +211,4 @@
+     screen[10]=video.v_depth; screen[11]=video.v_rotate; screen[12]=video.v_display;
+-    screen[13]=Nt01RootScreen::retained ? 1U : 0U; screen[14]=static_cast<uint32_t>(status);
++    screen[13]=0; // The mounted-root observer does not own a framebuffer mapping.
++    screen[14]=static_cast<uint32_t>(status);
+     __asm__ volatile("dsb sy" ::: "memory");

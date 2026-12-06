@@ -1,0 +1,10 @@
+--- a/osfmk/kern/Makefile
++++ b/osfmk/kern/Makefile
+@@ -139,6 +139,7 @@
+ 
+ XNU_ONLY_EXPORTS = \
+ 	boot_progress.h \
++	nt01_bsd_progress.h \
+ 	arcade.h \
+ 	btlog.h \
+ 	cpc.h \
