@@ -1389,11 +1389,11 @@ void publishMetal() {
     if (!accelerator->init()) {accelerator->release(); gMetalStatus = kIOReturnError; return;}
     // The two keys the original _MTLRegisterDevices helper reads. The plugin name is ours: the bundle exists only through the
     // addon mount, and no Apple device identity (gpu,t8011 and the like) is claimed.
-    accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
+    accelerator->setProperty("MetalPluginName", "Metal2Adreno");
     // Every process that opens this accelerator gets it in place of the sandbox verdict ("*", patches/xnu/zzw-native-adreno-sandbox-grant.patch):
     // the original profiles name no class of this driver, and any Metal client (the wallpaper's poster extensions, widgets, icons) runs the plugin.
     accelerator->setProperty("NativeSandboxGrantProcess", "*");
-    accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+    accelerator->setProperty("MetalPluginClassName", "M2ADevice");
     gMetalStage = 4;
     if (!accelerator->attach(IOService::getPlatform())) {accelerator->release(); gMetalStatus = kIOReturnNotAttached; return;}
     accelerator->registerService();

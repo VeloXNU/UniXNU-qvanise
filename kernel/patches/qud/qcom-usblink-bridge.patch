@@ -1,0 +1,355 @@
+--- a/kernel/QcomXnuUsbDebug.c
++++ b/kernel/QcomXnuUsbDebug.c
+@@ -7,6 +7,7 @@
+ #include "QcomUsbControl.h"
+ #include "Nt01UsbSnap.h"
+ #include "QcomUsbScreenshot.h"
++#include "QulNt01Bridge.h"
+ #include "../usb/Dwc3.h"
+ #include "../soc/QcomUsbQualify.h"
+ #include "../soc/QcomUsbDmaDomain.h"
+@@ -48,6 +49,8 @@
+ static const size_t usb_log_bytes_bytes = SOC_USB_LOG_BUFFER_BYTES;
+ static struct soc_usb_buffer usb_log_buffer;
+ static uint64_t usb_log_replayed, usb_log_loss_reported;
++static volatile unsigned int usblink_active;
++static vm_offset_t qul_arena_va;
+ static struct {
+     struct qcom_usb_debug_status status;
+     vm_offset_t gcc_va, usb_va, smmu_va;
+@@ -837,6 +840,98 @@
+     return 1;
+ }
+ 
++extern int nt01_usb_touch_reserve(const struct Nt01UsbTouch *);
++extern void nt01_usb_touch_finish(int);
++extern int nt01_usb_phase_reserve(const char *);
++extern void nt01_usb_phase_finish(int);
++extern int nt01_usb_snap_acquire(uint32_t scale, struct Nt01UsbSnapDesc *out) __attribute__((weak_import));
++extern void nt01_usb_snap_release(void) __attribute__((weak_import));
++extern int nt01_usb_snap_acquire_raw(uint32_t scale, struct Nt01UsbSnapDesc *out) __attribute__((weak_import));
++extern void *nt01_usb_snap_alloc(size_t bytes) __attribute__((weak_import));
++extern void nt01_usb_snap_free(void *ptr, size_t bytes) __attribute__((weak_import));
++struct qul_xnu_msgbuf {
++    int msg_magic;
++    int msg_size;
++    int msg_bufx;
++    int msg_bufr;
++    char *msg_bufc;
++};
++extern struct qul_xnu_msgbuf *msgbufp;
++
++static size_t qul_tx_avail(void *ctx)
++{
++    (void)ctx;
++    size_t q = dwc3_queued(native.core);
++    return q >= DWC3_TX_BYTES ? 0u : (DWC3_TX_BYTES - q);
++}
++
++static size_t qul_tx_queue(void *ctx, const void *bytes, size_t len)
++{
++    (void)ctx;
++    return dwc3_queue(native.core, bytes, len);
++}
++
++static int qul_cb_snap_acq(void *cookie, uint32_t scale, uint32_t *out_w,
++                           uint32_t *out_h, uint32_t *out_raw_bytes,
++                           const uint8_t **out_data)
++{
++    (void)cookie;
++    if (!&nt01_usb_snap_acquire_raw) return -1;
++    struct Nt01UsbSnapDesc desc = {0};
++    int rc = nt01_usb_snap_acquire_raw(scale, &desc);
++    if (rc == 1 && desc.data && desc.raw_bytes) {
++        *out_w = desc.width;
++        *out_h = desc.height;
++        *out_raw_bytes = desc.raw_bytes;
++        *out_data = desc.data;
++    }
++    return rc;
++}
++
++static void qul_cb_snap_rel(void *cookie)
++{
++    (void)cookie;
++    if (&nt01_usb_snap_release) nt01_usb_snap_release();
++}
++
++static void *qul_cb_alloc(void *cookie, size_t bytes)
++{
++    (void)cookie;
++    return &nt01_usb_snap_alloc ? nt01_usb_snap_alloc(bytes) : NULL;
++}
++
++static void qul_cb_free(void *cookie, void *ptr, size_t bytes)
++{
++    (void)cookie;
++    if (&nt01_usb_snap_free) nt01_usb_snap_free(ptr, bytes);
++}
++
++static int qul_cb_touch_res(void *cookie, uint16_t x0, uint16_t y0,
++                            uint16_t x1, uint16_t y1, uint16_t frames)
++{
++    (void)cookie;
++    struct Nt01UsbTouch ev = {x0, y0, x1, y1, frames};
++    return nt01_usb_touch_reserve(&ev);
++}
++
++static void qul_cb_touch_fin(void *cookie, int committed)
++{
++    (void)cookie;
++    nt01_usb_touch_finish(committed);
++}
++
++static int qul_cb_phase_res(void *cookie, const char *name)
++{
++    (void)cookie;
++    return nt01_usb_phase_reserve(name);
++}
++
++static void qul_cb_phase_fin(void *cookie, int committed)
++{
++    (void)cookie;
++    nt01_usb_phase_finish(committed);
++}
++
+ int qcom_usb_debug_init(void)
+ {
+     uint64_t flags, frequency, ctr;
+@@ -852,6 +947,9 @@
+     struct dwc3_platform platform;
+     static const struct dwc3_identity identity = {
+         QUD_USB_VID, QUD_USB_PID, "UniXNU", QUD_USB_PRODUCT, QUD_USB_SERIAL
++    };
++    static const struct dwc3_identity qul_identity = {
++        0x1209u, 0x316eu, "QcomUsbLink", "NT01 HighSpeed Mux", "VELOXNUQUL1"
+     };
+     if (native.status.phase == QCOM_USB_DEBUG_NOT_INITIALIZED) {
+         int diagnostic = 0;
+@@ -870,12 +968,53 @@
+         }
+     }
+     if (native.status.phase == QCOM_USB_DEBUG_NOT_INITIALIZED) {
++        char usblink_arg[16] = {0};
++        if (PE_parse_boot_argn("usblink", usblink_arg, sizeof(usblink_arg)) &&
++            (usblink_arg[0] == 'd' || usblink_arg[0] == '1')) {
++            __atomic_store_n(&usblink_active, 1u, __ATOMIC_RELEASE);
++        }
+         if (!PE_parse_boot_argn("qcom-usb-debug", &enabled, sizeof(enabled)) || enabled != 1) {
+             native.status.phase = QCOM_USB_DEBUG_DISABLED;
+             return 0;
+         }
+         if (cpu_number() != boot_cpu_id) {
+             return 0;
++        }
++        if (__atomic_load_n(&usblink_active, __ATOMIC_ACQUIRE) && !qul_arena_va) {
++            qul_arena_va = ml_io_map((vm_offset_t)QUL_NT01_ARENA_PA, QUL_NT01_ARENA_SIZE);
++            if (qul_arena_va) {
++                struct qul_bridge_ops qul_ops = {
++                    .cookie = NULL,
++                    .snap_acquire_raw = qul_cb_snap_acq,
++                    .snap_release = qul_cb_snap_rel,
++                    .alloc_mem = qul_cb_alloc,
++                    .free_mem = qul_cb_free,
++                    .touch_reserve = qul_cb_touch_res,
++                    .touch_finish = qul_cb_touch_fin,
++                    .phase_reserve = qul_cb_phase_res,
++                    .phase_finish = qul_cb_phase_fin
++                };
++                if (qul_bridge_init((void *)(uintptr_t)qul_arena_va, QUL_NT01_ARENA_SIZE, &qul_ops)) {
++                    if (msgbufp && msgbufp->msg_magic == 0x063061 && msgbufp->msg_bufc &&
++                        msgbufp->msg_size > 0 && msgbufp->msg_size <= (1 << 20)) {
++                        int sz = msgbufp->msg_size;
++                        int wx = msgbufp->msg_bufx;
++                        if (wx >= 0 && wx < sz) {
++                            const char *b = msgbufp->msg_bufc;
++                            if (b[wx] != '\0') {
++                                for (int i = wx; i < sz; ++i)
++                                    if (b[i]) qul_bridge_enqueue_putc(b[i]);
++                            }
++                            for (int i = 0; i < wx; ++i)
++                                if (b[i]) qul_bridge_enqueue_putc(b[i]);
++                        }
++                    }
++                } else {
++                    __atomic_store_n(&usblink_active, 0u, __ATOMIC_RELEASE);
++                }
++            } else {
++                __atomic_store_n(&usblink_active, 0u, __ATOMIC_RELEASE);
++            }
+         }
+         if (!usb_dma) {
+             uint64_t dma_pa = 0, tables_pa = 0;
+@@ -1049,13 +1188,14 @@
+     platform.barrier = barrier; platform.trace = core_trace;
+     native.core = (struct dwc3 *)(void *)usb_context;
+     diag_checkpoint(QCOM_USB_DEBUG_DIAG_CORE_INIT);
+-    ret = dwc3_init(usb_context, usb_context_bytes, &platform, &identity, usb_dma,
+-                         native.status.dma_iova, usb_dma_bytes);
++    ret = dwc3_init(usb_context, usb_context_bytes, &platform,
++                    usblink_active ? &qul_identity : &identity, usb_dma,
++                    native.status.dma_iova, usb_dma_bytes);
+     if (ret || native.status.io_failed) {
+         fail(QCOM_USB_DEBUG_CORE_INIT_FAILED, ret); (void)restore_after_failure(); ret = 0; goto out;
+     }
+     native.core_initialized = 1;
+-    {
++    if (!usblink_active) {
+         static const char banner[] = "QCOM XNU USB CDC ACM v1\n";
+         (void)backlog_write(banner, sizeof(banner) - 1);
+     }
+@@ -1076,7 +1216,12 @@
+         unsigned int attempts = 50u;
+         while (attempts-- && counter() - start < frequency / 200u) {
+             int events;
+-            backlog_drain_owned();
++            if (usblink_active) {
++                if (dwc3_ready(native.core))
++                    (void)qul_bridge_tx_pump(qul_tx_avail, qul_tx_queue, NULL);
++            } else {
++                backlog_drain_owned();
++            }
+             events = dwc3_poll(native.core, 64);
+             native.status.poll_calls++;
+             native.status.last_poll_events = events < 0 ? 0u : (uint32_t)events;
+@@ -1103,9 +1248,6 @@
+         diag_reset(12u + 4u * native.status.error);
+     return ret;
+ }
+-
+-extern int nt01_usb_snap_acquire(uint32_t scale, struct Nt01UsbSnapDesc *out) __attribute__((weak_import));
+-extern void nt01_usb_snap_release(void) __attribute__((weak_import));
+ 
+ static struct {
+     unsigned active;
+@@ -1159,9 +1301,14 @@
+ {
+     int ret;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) return 0;
+-    backlog_drain_owned();
+-    loss_notice_owned();
+-    snap_stream_pump_owned();
++    if (usblink_active) {
++        if (dwc3_ready(native.core))
++            (void)qul_bridge_tx_pump(qul_tx_avail, qul_tx_queue, NULL);
++    } else {
++        backlog_drain_owned();
++        loss_notice_owned();
++        snap_stream_pump_owned();
++    }
+     ret = dwc3_poll(native.core, 32);
+     __atomic_store_n(&configured_ss_ma, ret < 0 || native.status.io_failed ? 0u :
+                      dwc3_configured_ss_ma(native.core), __ATOMIC_RELEASE);
+@@ -1715,6 +1862,10 @@
+ }
+ void qcom_usb_debug_enqueue_putc(char c)
+ {
++    if (usblink_active) {
++        qul_bridge_enqueue_putc(c);
++        return;
++    }
+     if (native.status.phase != QCOM_USB_DEBUG_DISABLED && native.status.phase != QCOM_USB_DEBUG_STOPPED)
+         (void)backlog_write(&c, 1);
+ }
+@@ -1739,6 +1890,15 @@
+     size_t accepted = 0;
+     if (!bytes || !count || native.status.phase == QCOM_USB_DEBUG_DISABLED ||
+         native.status.phase == QCOM_USB_DEBUG_STOPPED) return 0;
++    if (usblink_active) {
++        accepted = qul_bridge_console_write(bytes, count);
++        if (!__atomic_load_n(&usb_worker_ready, __ATOMIC_ACQUIRE) &&
++            native.status.phase == QCOM_USB_DEBUG_ACTIVE && acquire(&flags)) {
++            (void)poll_owned();
++            release(flags);
++        }
++        return accepted;
++    }
+     accepted = backlog_write(bytes, count);
+     if (__atomic_load_n(&usb_worker_ready, __ATOMIC_ACQUIRE)) return accepted;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return accepted;
+@@ -1773,7 +1933,7 @@
+     (void)poll_owned();
+     buffer_status_owned();
+     qud_publish_ramcon(0);
+-    if (__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) &&
++    if ((usblink_active || __atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE)) &&
+         native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
+         buffer_status_owned();
+         bytes_copy(&control_status, &native.status, sizeof(control_status));
+@@ -1783,22 +1943,32 @@
+         observed = 1;
+     }
+     release(flags);
+-    if (observed)
+-        control_service(control_bytes, control_bytes_count, generation, &control_status);
++    if (observed) {
++        if (usblink_active)
++            qul_bridge_rx_feed(control_bytes, control_bytes_count, generation);
++        else
++            control_service(control_bytes, control_bytes_count, generation, &control_status);
++    }
++    if (usblink_active)
++        qul_bridge_service_deferred();
+     if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
+         &nt01_usb_snap_release) {
+         nt01_usb_snap_release();
+     }
+-    if (snap_stream.active && native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
++    if ((usblink_active ? qul_bridge_snap_active() : snap_stream.active) &&
++        native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
+         uint64_t start = counter();
+         uint64_t budget_ticks = (native.status.counter_frequency * 3u) / 2000u; /* ~1.5 ms */
+-        for (unsigned iter = 0; iter < 64u && snap_stream.active; ++iter) {
++        for (unsigned iter = 0; iter < 64u &&
++             (usblink_active ? qul_bridge_snap_active() : snap_stream.active); ++iter) {
+             if (budget_ticks && counter() - start >= budget_ticks) break;
+             delay_us(0, 25);
+             if (!acquire(&flags)) break;
+             int ok = poll_owned();
+             int ready = ok && dwc3_ready(native.core);
+             release(flags);
++            if (usblink_active)
++                qul_bridge_service_deferred();
+             if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
+                 &nt01_usb_snap_release) {
+                 nt01_usb_snap_release();
+@@ -1829,6 +1999,23 @@
+      * must not call cpu_number(), touch MMIO or acquire a guard in that case. */
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) goto out;
++    if (usblink_active) {
++        static const char qul_end[] = "QCOM USB PANIC END";
++        qul_bridge_panic_prepare();
++        (void)qul_bridge_klog_write(qul_end, sizeof(qul_end) - 1u);
++        now = counter();
++        native.deadline = now + native.status.counter_frequency * 2u;
++        if (native.deadline >= now) {
++            native.deadline_expired = 0; native.deadline_active = 1;
++            while (iterations-- && !deadline_expired()) {
++                if (!poll_owned()) break;
++                if (dwc3_queued(native.core) == 0) break;
++                delay_us(0, 10);
++            }
++            native.deadline_active = 0;
++        }
++        goto out;
++    }
+     {
+         char *p = append_text(announcement, "\nQCOM USB PANIC pending_at_start=");
+         p = append_decimal(p, soc_usb_buffer_pending(&usb_log_buffer) + dwc3_queued(native.core));
+@@ -1886,6 +2073,7 @@
+         snap_stream.end_pending = 0u;
+         __atomic_store_n(&snap_release_pending, 1u, __ATOMIC_RELEASE);
+     }
++    if (usblink_active) qul_bridge_cancel_snap();
+     __atomic_store_n(&configured_ss_ma, 0u, __ATOMIC_RELEASE);
+     native.deadline_active = 0;
+     if ((native.core_initialized && dwc3_stop(native.core)) ||
+@@ -1897,6 +2085,7 @@
+     native.status.phase = QCOM_USB_DEBUG_STOPPED; ret = 1;
+ out:
+     release(flags);
++    if (usblink_active) qul_bridge_service_deferred();
+     if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
+         &nt01_usb_snap_release) {
+         nt01_usb_snap_release();

@@ -294,6 +294,26 @@ static bool hostInterruptMode(void);
 static void hostWaitCompletion(unsigned slot, uint32_t seen, uint64_t started);
 static void hostWaitDone(uint64_t started);
 static uint64_t hostDmaAddress(const void *va);
+
+static volatile uint32_t gReadErrLogs = 0;
+static void hostLogReadError(unsigned slotIdx, uint32_t entry, uint8_t lun, uint64_t lba, uint32_t blocks,
+                             unsigned prds, uint64_t pa0, IOReturn rc, uint32_t ocs, uint32_t scsi, uint32_t sense)
+{
+  const uint32_t n = __atomic_add_fetch(&gReadErrLogs, 1U, __ATOMIC_RELAXED);
+  if (n > 16U) return;
+  const uint32_t isReg = gHost.hc ? read32(gHost.hc, 0x20) : 0U;
+  const uint32_t ahit = gHost.hc ? read32(gHost.hc, 0x18) : 0U;
+  const uint32_t u0 = gHost.hc ? read32(gHost.hc, 0x38) : 0U;
+  const uint32_t u1 = gHost.hc ? read32(gHost.hc, 0x3c) : 0U;
+  const uint32_t u2 = gHost.hc ? read32(gHost.hc, 0x40) : 0U;
+  const uint32_t u3 = gHost.hc ? read32(gHost.hc, 0x44) : 0U;
+  const uint32_t u4 = gHost.hc ? read32(gHost.hc, 0x48) : 0U;
+  IOLog("NT01_UFS_ERR #%u slot=%u entry=%u lun=%u lba=%llu blks=%u prds=%u pa0=0x%llx rc=0x%x ocs=0x%x scsi=0x%x sense=0x%x is=0x%x ahit=0x%x uec=%x/%x/%x/%x/%x poison=%u\n",
+        n, slotIdx, entry, lun, static_cast<unsigned long long>(lba), blocks, prds,
+        static_cast<unsigned long long>(pa0), static_cast<uint32_t>(rc), ocs, scsi, sense,
+        isReg, ahit, u0, u1, u2, u3, u4, gHost.poisoned ? 1U : 0U);
+}
+#define NT01_UFS_LOG_ERR hostLogReadError
 #include "UfsCommands.h"
 
 static volatile uint32_t gIrqCount = 0;
@@ -1018,12 +1038,17 @@ bool upgradeTransport(const char **why)
     QcomUfsInternal::nt01Stage11Mark(0x1112u);
     qcom_apps_smmu_setup_extra(gHost.smmu, gUfsBank);
   }
-  IOLog("QcomUfs: upgraded list=%u slots=%u zc=%u limit=0x%llx zctest=k:%u/m:%u(pa=0x%llx/0x%llx,seg=0x%llx)\n",
+  IOLog("QcomUfs: upgraded list=%u slots=%u zc=%u limit=0x%llx zctest=k:%u/m:%u(pa=0x%llx/0x%llx,seg=0x%llx) ahit=0x%x is=0x%x list_pa=0x%llx regA=0x%llx regB=0x%llx\n",
         native_ufs_list_mode, native_ufs_slots, gZeroCopy ? 1U : 0U,
         static_cast<unsigned long long>(gDmaLimit), zcTest.kmemOk, zcTest.metaOk,
         static_cast<unsigned long long>(zcTest.kmemPa),
         static_cast<unsigned long long>(zcTest.metaPa),
-        static_cast<unsigned long long>(zcTest.metaSeg));
+        static_cast<unsigned long long>(zcTest.metaSeg),
+        gHost.hc ? read32(gHost.hc, 0x18) : 0U,
+        gHost.hc ? read32(gHost.hc, 0x20) : 0U,
+        static_cast<unsigned long long>(gUtrlPhys),
+        static_cast<unsigned long long>(gHost.phys),
+        static_cast<unsigned long long>(gSlotCount > kRegionSlots ? gSlotGeom[kRegionSlots].ucdPhys : 0ULL));
   return true;
 }
 

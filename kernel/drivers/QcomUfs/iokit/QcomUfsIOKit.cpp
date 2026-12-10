@@ -823,10 +823,20 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
   __atomic_fetch_add(&gWindowRequests, 1, __ATOMIC_RELAXED);
   __atomic_fetch_add(&gWindowBytes, outcome.done, __ATOMIC_RELAXED);
   __atomic_fetch_add(&gWindowTicks, mach_absolute_time() - entered, __ATOMIC_RELAXED);
-  if (outcome.status != kIOReturnSuccess) {
+  if (__builtin_expect(outcome.status != kIOReturnSuccess, 0)) {
     __atomic_fetch_add(&native_ufs_block_failures, 1, __ATOMIC_RELAXED);
     gDiagnostic.result = static_cast<uint32_t>(outcome.status);
     recordDiagnosticFailure("root window read failed");
+    static volatile uint32_t gWinErrLogs = 0;
+    const uint32_t wn = __atomic_add_fetch(&gWinErrLogs, 1U, __ATOMIC_RELAXED);
+    if (wn <= 16U) {
+      IOLog("NT01_UFS_WIN_ERR #%u dev=%s blk=%llu cnt=%llu ra=%u rc=0x%x done=%llu/%llu\n",
+            wn, label, static_cast<unsigned long long>(block), static_cast<unsigned long long>(count),
+            (raAvailable() && count * 512ULL <= kRaSlabBytes) ? 1U : 0U,
+            static_cast<uint32_t>(outcome.status),
+            static_cast<unsigned long long>(outcome.done),
+            static_cast<unsigned long long>(count * 512ULL));
+    }
   }
   nt01WindowIo(label, 1);
   completion->action(completion->target, completion->parameter, outcome.status, outcome.done);

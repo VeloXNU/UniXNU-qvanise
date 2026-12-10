@@ -82,6 +82,8 @@ static bool withGfxOwner(volatile uint32_t *r,unsigned physicalBits,Callback nex
        !ArmSmmu4KSyncContextTlb(&io,cb,asid,1,budget,&pr)){
         trace[4]=ArmSmmu4KProgramDisabledContext(&io,bank,&cfg,budget,&pr);
         trace[5]=pr.phase;programmed=!trace[4];
+        IOLog("NT01_GFX_SMMU bank=%u ok=%u mair0=0x%x actlr=0x%x tcr=0x%x\n",
+              bank, unsigned(programmed), pr.readback.mair0, loadGpuClock(r+(cb+4)/4), pr.readback.tcr);
         if(!programmed && pr.writes && !pr.disabled_verified)retain(2);
     }
     if(programmed){

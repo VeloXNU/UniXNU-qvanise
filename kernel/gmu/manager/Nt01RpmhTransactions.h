@@ -7,7 +7,7 @@
 
 namespace Nt01Rpmh {
 constexpr unsigned kActive=3, kCommands=16;
-enum class Client : uint8_t { Wifi, Adsp, Usb, Audio, Video, Keyboard, Display, Gpu, Count };
+enum class Client : uint8_t { Wifi, Adsp, Usb, Audio, Video, Keyboard, Display, Gpu, Camera, Count };
 enum class Status : uint8_t {
     Ok, NotReady, Invalid, Busy, NotFound, AlreadyDone, Uncertain, Late, TimedOut
 };

@@ -8,9 +8,10 @@
 extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,uint32_t);
 struct OriginalLegacySwapRequest;
 struct OriginalLegacyStateRequest {uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];};
-static constexpr unsigned kLegacyVsyncClients=6840;
-static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=984,kRequestOptions=996,kRequestDims=1008,kRequestSurfaces=2944;
-#define NATIVE_LEGACY_LEAVES(LEAF) LEAF(214) LEAF(257) LEAF(258) LEAF(324) LEAF(325) LEAF(359)
+static constexpr unsigned kLegacyFrameInfoClients=0x1a98,kLegacyVsyncClients=6840;
+static constexpr unsigned kRequestRect0=17,kRequestRect1=81,kRequestMasks=984,kRequestOptions=996,kRequestDims=1008,kRequestSwapId=0x3d4,kRequestSurfaces=2944;
+static constexpr unsigned kNotifyAsyncReference=0x18,kNotifyActive=0x74,kNotifyMask=0x78;
+#define NATIVE_LEGACY_LEAVES(LEAF) LEAF(257) LEAF(258) LEAF(359)
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
 static constexpr unsigned kLegacyDefaultSurface=7000;
@@ -60,7 +61,7 @@ static constexpr unsigned kLegacyDefaultSurface=7000;
 #define opaque211 opaque211_144594
 #define opaque212 opaque212_128576
 #define opaque213 opaque213_229343
-#define opaque214 opaque214_170871
+#define setNotifyTagMaskGated setNotifyTagMaskGated_151201
 #define opaque215 opaque215_385862
 #define supportedFrameInfo supportedFrameInfo_106925
 #define opaque217 opaque217_221667
@@ -169,8 +170,8 @@ static constexpr unsigned kLegacyDefaultSurface=7000;
 #define opaque321 opaque321_180163
 #define opaque322 opaque322_119200
 #define opaque323 opaque323_100991
-#define opaque324 opaque324_212633
-#define opaque325 opaque325_104689
+#define setFrameInfoNotificationState setFrameInfoNotificationState_111731
+#define doFrameInfoNotify doFrameInfoNotify_100578
 #define opaque326 opaque326_144138
 #define opaque327 opaque327_233580
 #define opaque328 opaque328_232222
@@ -202,7 +203,7 @@ static constexpr unsigned kLegacyDefaultSurface=7000;
 #define opaque354 opaque354_138004
 #define opaque355 opaque355_149885
 #define opaque356 opaque356_313714
-#define opaque357 opaque357_105345
+#define useFrameInfoDataQueue useFrameInfoDataQueue_217506
 #define collectCompletionReports collectCompletionReports_204846
 #define opaque359 opaque359_159380
 #define opaque360 opaque360_117484
@@ -324,7 +325,7 @@ public:
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque211();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque212();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque213();
- virtual __attribute__((noreturn)) void opaque214()=0;
+ virtual IOReturn setNotifyTagMaskGated(uint32_t,void *,uint32_t)=0;
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque215();
  virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0;
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque217();
@@ -434,8 +435,8 @@ public:
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque321();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque322();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque323();
- virtual __attribute__((noreturn)) void opaque324()=0;
- virtual __attribute__((noreturn)) void opaque325()=0;
+ virtual IOReturn setFrameInfoNotificationState(void *,bool)=0;
+ virtual IOReturn doFrameInfoNotify(void *,const void *)=0;
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque326();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque327();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque328();
@@ -467,7 +468,7 @@ public:
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque354();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque355();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque356();
- virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque357();
+ virtual bool useFrameInfoDataQueue()=0;
  virtual IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)=0;
  virtual __attribute__((noreturn)) void opaque359()=0;
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque360();

@@ -358,6 +358,26 @@ IOReturn NativeAdrenoMemory::allocateSystem(size_t bytes,unsigned bits,size_t bu
 extern "C" {volatile uint32_t native_adreno_import_persistent[2];}
 /* Imports whose pages were all non-cacheable ([1]: no CPU maintenance for them) or not ([0]). */
 extern "C" {volatile uint32_t native_adreno_pool_stats_uncached[2];}
+struct Nt01PreparedImport {
+    void *task;
+    uint64_t address;
+    size_t bytes;
+    unsigned bits;
+    IOMemoryDescriptor *imported;
+    NativeAdrenoPhysicalSpan *spans;
+    size_t span_count;
+    size_t span_capacity;
+    bool read_only;
+    bool owner_uncached;
+    IOReturn status;
+    uint32_t fail_stage;
+    uint64_t fail_pa;
+    uint64_t fail_offset;
+};
+namespace {
+Nt01PreparedImport *g_nt01_offered_import = nullptr;
+IOMemoryDescriptor **g_nt01_freed_import_out = nullptr;
+}
 static IOMemoryDescriptor *importRange(uint64_t address,size_t bytes,IODirection direction,void *task)
 {
     const IOOptionBits options=static_cast<IOOptionBits>(direction)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
@@ -366,6 +386,80 @@ static IOMemoryDescriptor *importRange(uint64_t address,size_t bytes,IODirection
     range=IOMemoryDescriptor::withAddressRange(address,bytes,options,static_cast<task_t>(task));
     if(range)native_adreno_import_persistent[1]=native_adreno_import_persistent[1]+1;
     return range;
+}
+extern "C" void nt01_adreno_offer_prepared_import(Nt01PreparedImport *prep)
+{g_nt01_offered_import=prep;}
+extern "C" void nt01_adreno_collect_freed_import(IOMemoryDescriptor **out)
+{g_nt01_freed_import_out=out;}
+extern "C" void nt01_adreno_discard_import(Nt01PreparedImport *prep)
+{
+    if(!prep)return;
+    if(prep->imported) {
+        if(prep->status==kIOReturnSuccess)(void)prep->imported->complete();
+        prep->imported->release();
+        prep->imported=nullptr;
+    }
+    if(prep->spans) {
+        IODeleteData(prep->spans,NativeAdrenoPhysicalSpan,prep->span_capacity);
+        prep->spans=nullptr;
+    }
+    prep->span_count=prep->span_capacity=0;
+    prep->task=nullptr;
+}
+extern "C" void nt01_adreno_prepare_import(void *task,uint64_t address,size_t bytes,unsigned bits,Nt01PreparedImport *out)
+{
+    if(!out)return;
+    *out=Nt01PreparedImport{};
+    out->status=kIOReturnBadArgument;
+    if(!task || !address || (address&4095) || !bytes || (bytes&4095) || address>UINT64_MAX-bytes || !outputWidth(bits)) {
+        out->fail_stage=11;return;
+    }
+    out->task=task;out->address=address;out->bytes=bytes;out->bits=bits;
+    NativeAdrenoCpuState cpu{};
+    IOReturn status=NativeAdrenoQueryCpu4K(&cpu);
+    if(status!=kIOReturnSuccess) {out->fail_stage=13;out->status=status;return;}
+    const uint64_t limit=UINT64_C(1)<<bits;
+    IOMemoryDescriptor *imp=importRange(address,bytes,kIODirectionInOut,task);
+    if(!imp) {out->fail_stage=14;out->status=kIOReturnNoMemory;return;}
+    bool ro=false;
+    status=imp->prepare();
+    if(status==kNativeAdrenoProtectionFailure) {
+        imp->release();imp=importRange(address,bytes,kIODirectionOut,task);
+        if(!imp) {out->fail_stage=15;out->status=kIOReturnNoMemory;return;}
+        status=imp->prepare();
+        if(status==kIOReturnSuccess)ro=true;
+    }
+    if(status!=kIOReturnSuccess) {imp->release();out->fail_stage=15;out->status=status;return;}
+    if(imp->getLength()!=bytes) {
+        (void)imp->complete();imp->release();
+        out->fail_stage=16;out->status=kIOReturnUnsupported;return;
+    }
+    const size_t cap=bytes/4096;
+    NativeAdrenoPhysicalSpan *sp=IONewData(NativeAdrenoPhysicalSpan,cap);
+    if(!sp) {
+        (void)imp->complete();imp->release();
+        out->fail_stage=17;out->status=kIOReturnNoMemory;return;
+    }
+    size_t cnt=0;
+    for(size_t offset=0;offset<bytes;offset+=4096) {
+        IOByteCount length=0;
+        addr64_t physical=imp->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+        if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical) {
+            out->fail_stage=18;out->fail_pa=physical;out->fail_offset=offset;
+            (void)imp->complete();imp->release();IODeleteData(sp,NativeAdrenoPhysicalSpan,cap);
+            out->status=kIOReturnUnsupported;return;
+        }
+        if(NativeAdrenoPoolContains(physical,4096)) {
+            out->fail_stage=18;out->fail_pa=physical;out->fail_offset=offset;
+            (void)imp->complete();imp->release();IODeleteData(sp,NativeAdrenoPhysicalSpan,cap);
+            out->status=kIOReturnNotPermitted;return;
+        }
+        if(cnt && physical==sp[cnt-1].physical+sp[cnt-1].bytes)sp[cnt-1].bytes+=4096;
+        else sp[cnt++]={offset,physical,4096};
+    }
+    out->imported=imp;out->spans=sp;out->span_count=cnt;out->span_capacity=cap;
+    out->read_only=ro;out->owner_uncached=NativeAdrenoPagesUncached(sp,cnt);
+    out->status=kIOReturnSuccess;out->fail_stage=19;
 }
 IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes,unsigned bits,size_t budget)
 {
@@ -376,6 +470,27 @@ IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes
         !budget)return kIOReturnBadArgument;
     native_adreno_import_stage=12;
     if(bytes>budget)return kIOReturnNoResources;
+    if(g_nt01_offered_import && g_nt01_offered_import->task==task &&
+       g_nt01_offered_import->address==address && g_nt01_offered_import->bytes==bytes &&
+       g_nt01_offered_import->bits==bits) {
+        Nt01PreparedImport *prep=g_nt01_offered_import;
+        g_nt01_offered_import=nullptr;
+        if(prep->status!=kIOReturnSuccess) {
+            if(prep->fail_stage)native_adreno_import_stage=prep->fail_stage;
+            if(prep->fail_pa) {native_adreno_import_fail_pa=prep->fail_pa;native_adreno_import_fail_offset=prep->fail_offset;}
+            return prep->status;
+        }
+        imported_=prep->imported;prep->imported=nullptr;
+        spans_=prep->spans;prep->spans=nullptr;
+        span_count_=prep->span_count;span_capacity_=prep->span_capacity;
+        read_only_=prep->read_only;owner_uncached_=prep->owner_uncached;
+        prepared_=true;bytes_=bytes;
+        native_adreno_import_stage=19;
+        native_adreno_pool_stats_uncached[owner_uncached_]=native_adreno_pool_stats_uncached[owner_uncached_]+1;
+        native_adreno_bo_memory[7]=native_adreno_bo_memory[7]+(uint32_t)span_count_;
+        owner_pid_=proc_selfpid();import_noted_=true;noteImport((int64_t)bytes,owner_pid_);
+        return kIOReturnSuccess;
+    }
     NativeAdrenoCpuState cpu{};
     native_adreno_import_stage=13;
     IOReturn status=NativeAdrenoQueryCpu4K(&cpu);if(status!=kIOReturnSuccess)return status;
@@ -518,6 +633,13 @@ IOReturn NativeAdrenoMemory::release()
 }
 IOReturn NativeAdrenoMemory::releaseSystemInto(NativeAdrenoSystemPages *out)
 {
+    if(imported_ && prepared_ && !device_references_ && !quarantined_ &&
+       g_nt01_freed_import_out && !*g_nt01_freed_import_out) {
+        *g_nt01_freed_import_out=imported_;
+        imported_=nullptr;
+        prepared_=false;
+        return release();
+    }
     if(!out || out->held() || !system_ || !(descriptor_ || grant_) || !prepared_ || imported_ || device_references_ || quarantined_)return release();
     /* The GPU no longer maps the pages (the free unmapped them first) and every client view holds the descriptor itself, or its own
      * reference to the pool grant. */

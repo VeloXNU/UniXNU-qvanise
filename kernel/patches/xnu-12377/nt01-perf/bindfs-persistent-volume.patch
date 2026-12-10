@@ -1,0 +1,164 @@
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -75,8 +75,14 @@
+ 
+ #include <IOKit/IOBSD.h>
+ 
++#include <sys/attr.h>
++#include <libkern/crypto/sha2.h>
+ #include "bindfs.h"
+ 
++#ifndef BIND_ROOT_INO
++#define BIND_ROOT_INO 2
++#endif
++
+ volatile int native_bindfs_boot_mount = 0;
+ 
+ #define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"
+@@ -96,6 +102,9 @@
+ 	VFSATTR_WANTED(vfap, f_files);
+ 	VFSATTR_WANTED(vfap, f_ffree);
+ 	VFSATTR_WANTED(vfap, f_capabilities);
++	VFSATTR_WANTED(vfap, f_create_time);
++	VFSATTR_WANTED(vfap, f_modify_time);
++	VFSATTR_WANTED(vfap, f_uuid);
+ 
+ 	return vfs_getattr(mp, vfap, ctx);
+ }
+@@ -410,33 +419,46 @@
+ 	/* Set default capabilities in case the lower file system is gone */
+ 	memset(&capabilities, 0, sizeof(capabilities));
+ 	capabilities.capabilities[VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_HIDDEN_FILES;
+ 	capabilities.valid[VOL_CAPABILITIES_FORMAT]        = VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_HIDDEN_FILES;
++	capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] = VOL_CAP_INT_ATTRLIST;
++	capabilities.valid[VOL_CAPABILITIES_INTERFACES]        = VOL_CAP_INT_ATTRLIST;
+ 
+-	if (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0) {
++	int lower_ok = (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0);
++	if (lower_ok) {
+ 		if (VFSATTR_IS_SUPPORTED(&vfa, f_capabilities)) {
+ 			memcpy(&capabilities, &vfa.f_capabilities, sizeof(capabilities));
+ 			/* File IDs are the lower file system's and bindfs_vget resolves them, so its persistent object IDs and paths
+ 			 * from IDs are kept (CoreFoundation gives no file ID, which LaunchServices records bundles by, without them). */
+ 			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+ 			capabilities.valid[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+ 			/* dont' support interfaces that only make sense on a writable file system
+ 			 * or one with specific vnops implemented */
+ 			capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] = 0;
+ 
+ 			capabilities.valid[VOL_CAPABILITIES_INTERFACES] &=
+ 			    ~(VOL_CAP_INT_SEARCHFS | VOL_CAP_INT_ATTRLIST | VOL_CAP_INT_READDIRATTR | VOL_CAP_INT_EXCHANGEDATA |
+ 			    VOL_CAP_INT_COPYFILE | VOL_CAP_INT_ALLOCATE | VOL_CAP_INT_VOL_RENAME | VOL_CAP_INT_ADVLOCK | VOL_CAP_INT_FLOCK);
++			capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] |= VOL_CAP_INT_ATTRLIST;
++			capabilities.valid[VOL_CAPABILITIES_INTERFACES]        |= VOL_CAP_INT_ATTRLIST;
+ 		}
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_create_time)) {
+-		VFSATTR_RETURN(vfap, f_create_time, tzero);
++		if (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_create_time) && vfa.f_create_time.tv_sec != 0) {
++			VFSATTR_RETURN(vfap, f_create_time, vfa.f_create_time);
++		} else {
++			VFSATTR_RETURN(vfap, f_create_time, tzero);
++		}
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_modify_time)) {
+-		VFSATTR_RETURN(vfap, f_modify_time, tzero);
++		if (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_modify_time) && vfa.f_modify_time.tv_sec != 0) {
++			VFSATTR_RETURN(vfap, f_modify_time, vfa.f_modify_time);
++		} else {
++			VFSATTR_RETURN(vfap, f_modify_time, tzero);
++		}
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_access_time)) {
+@@ -486,17 +508,58 @@
+ 		VFSATTR_SET_SUPPORTED(vfap, f_capabilities);
+ 	}
+ 
++	if (VFSATTR_IS_ACTIVE(vfap, f_signature)) {
++		VFSATTR_RETURN(vfap, f_signature, 0x4244);
++	}
++
++	if (VFSATTR_IS_ACTIVE(vfap, f_uuid)) {
++		static const char domain[] = "nt01-bindfs-vol-uuid-v1";
++		static const uint8_t zero_uuid[16] = {0};
++		SHA256_CTX sctx;
++		uint8_t digest[32];
++		SHA256_Init(&sctx);
++		SHA256_Update(&sctx, domain, sizeof(domain));
++		if (lower_ok && VFSATTR_IS_SUPPORTED(&vfa, f_uuid)) {
++			SHA256_Update(&sctx, vfa.f_uuid, 16);
++		} else {
++			SHA256_Update(&sctx, zero_uuid, 16);
++		}
++		SHA256_Update(&sctx, sp->f_mntonname, strlen(sp->f_mntonname) + 1);
++		SHA256_Update(&sctx, sp->f_mntfromname, strlen(sp->f_mntfromname) + 1);
++		SHA256_Final(digest, &sctx);
++		memcpy(vfap->f_uuid, digest, 16);
++		vfap->f_uuid[6] = (vfap->f_uuid[6] & 0x0f) | 0x50;
++		vfap->f_uuid[8] = (vfap->f_uuid[8] & 0x3f) | 0x80;
++		VFSATTR_SET_SUPPORTED(vfap, f_uuid);
++	}
++
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_attributes)) {
+ 		vol_attributes_attr_t * volattr = &vfap->f_attributes;
+ 
+-		volattr->validattr.commonattr = 0;
+-		volattr->validattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
+-		volattr->validattr.dirattr    = 0;
+-		volattr->validattr.fileattr   = 0;
++		volattr->validattr.commonattr =
++		    ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_FSID | ATTR_CMN_OBJTYPE |
++		    ATTR_CMN_OBJTAG | ATTR_CMN_OBJID | ATTR_CMN_OBJPERMANENTID | ATTR_CMN_PAROBJID |
++		    ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME | ATTR_CMN_ACCTIME |
++		    ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS |
++		    ATTR_CMN_USERACCESS | ATTR_CMN_FILEID | ATTR_CMN_PARENTID | ATTR_CMN_RETURNED_ATTRS;
++		volattr->validattr.volattr =
++		    ATTR_VOL_FSTYPE | ATTR_VOL_SIGNATURE | ATTR_VOL_SIZE | ATTR_VOL_SPACEFREE |
++		    ATTR_VOL_SPACEAVAIL | ATTR_VOL_IOBLOCKSIZE | ATTR_VOL_MOUNTPOINT | ATTR_VOL_NAME |
++		    ATTR_VOL_MOUNTFLAGS | ATTR_VOL_MOUNTEDDEVICE | ATTR_VOL_ENCODINGSUSED |
++		    ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID | ATTR_VOL_MOUNTEXTFLAGS |
++		    ATTR_VOL_ATTRIBUTES | ATTR_VOL_INFO;
++		volattr->validattr.dirattr    = ATTR_DIR_LINKCOUNT | ATTR_DIR_MOUNTSTATUS;
++		volattr->validattr.fileattr   = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE |
++		    ATTR_FILE_ALLOCSIZE | ATTR_FILE_IOBLOCKSIZE | ATTR_FILE_DEVTYPE |
++		    ATTR_FILE_DATALENGTH | ATTR_FILE_DATAALLOCSIZE;
+ 		volattr->validattr.forkattr   = 0;
+ 
+-		volattr->nativeattr.commonattr = 0;
+-		volattr->nativeattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
++		volattr->nativeattr.commonattr =
++		    ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME |
++		    ATTR_CMN_OBJID | ATTR_CMN_OBJPERMANENTID | ATTR_CMN_FILEID | ATTR_CMN_PARENTID;
++		volattr->nativeattr.volattr    =
++		    ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES | ATTR_VOL_UUID |
++		    ATTR_VOL_MOUNTPOINT | ATTR_VOL_MOUNTFLAGS | ATTR_VOL_MOUNTEDDEVICE;
+ 		volattr->nativeattr.dirattr    = 0;
+ 		volattr->nativeattr.fileattr   = 0;
+ 		volattr->nativeattr.forkattr   = 0;
+@@ -561,13 +624,20 @@
+ 	if (bindm == NULL || bindm->bindm_rootvp == NULLVP || bindm->bindm_lowerrootvp == NULLVP) {
+ 		return ENOTSUP;
+ 	}
++	if (ino == BIND_ROOT_INO) {
++		error = vnode_get(bindm->bindm_rootvp);
++		if (error == 0) {
++			*vpp = bindm->bindm_rootvp;
++		}
++		return error;
++	}
+ 	error = VFS_VGET(vnode_mount(bindm->bindm_lowerrootvp), ino, &lowervp, ctx);
+ 	if (error) {
+ 		return error;
+ 	}
+ 	if (lowervp == bindm->bindm_lowerrootvp) {
+ 		vnode_put(lowervp);
+ 		error = vnode_get(bindm->bindm_rootvp);
+ 		if (error == 0) {
+ 			*vpp = bindm->bindm_rootvp;
+ 		}
+

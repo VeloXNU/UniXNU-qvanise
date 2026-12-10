@@ -1,0 +1,21 @@
+# NT01 5s Continuous 120Hz Back-and-Forth Touch Swipe Benchmark
+# Designed for clean 120Hz swipe profiling: dwell=0 (no inter-swipe pauses),
+# 10 x 120-frame alternating horizontal SpringBoard swipes.
+# At stepUs=4167 (240 Hz touch sampling): 10 * 120 * 4167 us = 5.00 s.
+# Commands match plugbench/devices/qvanise/touch_scripts/ syntax:
+#   phase <NAME>
+#   swipe <x0> <y0> <x1> <y1> [frames]
+#   end_phase
+
+phase CONT_120HZ
+swipe 24400 10160 6000 10160 120
+swipe 6000 10160 24400 10160 120
+swipe 24400 10160 6000 10160 120
+swipe 6000 10160 24400 10160 120
+swipe 24400 10160 6000 10160 120
+swipe 6000 10160 24400 10160 120
+swipe 24400 10160 6000 10160 120
+swipe 6000 10160 24400 10160 120
+swipe 24400 10160 6000 10160 120
+swipe 6000 10160 24400 10160 120
+end_phase

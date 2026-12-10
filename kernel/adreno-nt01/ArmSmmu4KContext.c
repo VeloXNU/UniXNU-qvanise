@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "ArmSmmu4KContext.h"
+extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
 static int width_code(unsigned bits)
 {
     switch(bits) {case 32:return 0;case 36:return 1;case 40:return 2;
@@ -54,7 +55,11 @@ ArmSmmu4KStatus ArmSmmu4KEncodeContext(const ArmSmmu4KContextConfig *c,
     v.ttbr0=(uint64_t)c->asid<<48;v.ttbr1=v.ttbr0;
     if(c->lower)v.ttbr0|=c->lower_tables->root_physical;
     if(c->upper)v.ttbr1|=c->upper_tables->root_physical;
-    v.mair0=0xff44;v.mair1=0;
+    unsigned owbwa=0u;
+    PE_parse_boot_argn("nt01-gpu-owbwa",&owbwa,sizeof(owbwa));
+    const int is_gfx=(c->lower && c->upper) || c->ttbr0_switched;
+    v.mair0=(owbwa && is_gfx)?0xfff4u:0xff44u;
+    v.mair1=0;
     v.sctlr=0x1067|(c->stall_on_fault<<7)|(c->continue_after_fault<<8);
     v.reserved_zero=0;
     *out=v;

@@ -1,0 +1,42 @@
+--- a/bsd/kern/posix_sem.c
++++ b/bsd/kern/posix_sem.c
+@@ -531,6 +531,8 @@
+  *		underlying type, which would introduce binary compatibility
+  *		issues.
+  */
++extern int native_ls_store_kept;
++
+ int
+ sem_open(proc_t p, struct sem_open_args *uap, user_addr_t *retval)
+ {
+@@ -626,6 +628,18 @@
+ 	 * to KERN_INVALID_ADDRESS, above.
+ 	 */
+ 
+ 	fmode = (mode_t)FFLAGS(uap->oflag);
++	int lsd_warm_seed = 0;
++	if (native_ls_store_kept && !(fmode & O_CREAT) &&
++	    strcmp(pnbuf, "com.apple.lsd.firstboot") == 0) {
++		char pname[MAXCOMLEN + 1];
++		proc_name(proc_getpid(p), pname, sizeof(pname));
++		if (strcmp(pname, "lsd") == 0) {
++			fmode |= O_CREAT;
++			cmode = 0400;
++			value = 0;
++			lsd_warm_seed = 1;
++		}
++	}
+ 
+ 	if ((fmode & O_CREAT)) {
+@@ -733,8 +747,11 @@
+ 	if (!incache) {
+ 		/* if successful, this will consume the pcp */
+ 		if ((error = psem_cache_add(pinfo, &nd, pcp))) {
+ 			goto bad_locked;
+ 		}
++		if (lsd_warm_seed) {
++			printf("native_ls_store: seeded com.apple.lsd.firstboot for lsd (warm keep)\n");
++		}
+ 	}
+ 	pinfo->psem_flags &= ~PSEM_INCREATE;
+ 	pinfo->psem_usecount++;

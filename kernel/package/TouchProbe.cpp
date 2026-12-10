@@ -919,8 +919,15 @@ extern void nt01_cpufreq_log(const char *tag) __attribute__((weak_import));
 extern volatile uint32_t nt01_hw_split_stats[4] __attribute__((weak_import));
 extern volatile uint32_t nt01_bofree_drains __attribute__((weak_import));
 extern volatile uint64_t nt01_hw_prof[12] __attribute__((weak_import));
+extern volatile uint32_t nt01_hw_pace_stats[3] __attribute__((weak_import));
+extern volatile uint64_t nt01_hw_split_gpu[6] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_fence_exact[2] __attribute__((weak_import));
 extern volatile uint64_t nt01_abi_prof[16] __attribute__((weak_import));
 extern volatile uint64_t native_adreno_maint_walk[8] __attribute__((weak_import));
+extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_import));
+extern volatile uint32_t sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
+extern volatile uint32_t sheng_edge_idle_beside_queued[2][8] __attribute__((weak_import));
 }
 
 #include "Nt01UsbTouch.inc"
@@ -1152,6 +1159,7 @@ static void nt01AutoSwipeThread(void *, wait_result_t) {
           &native_touch_edge_install ? native_touch_edge_install[2] : 0u);
 
     // Unlock Lock Screen -> Home Screen Page 1
+    handleStandalonePhase("BOOT_UNLOCK", true);
     strokeFast(1, 15240, 20300, 15240, 5000, 42, 6900);
     IOLog("NT01_SWIPE: unlocked reports=%u edge=%u/%u/%u/%u ev6=%u res6=0x%x\n",
           native_touch_hid_reports,
@@ -1160,6 +1168,7 @@ static void nt01AutoSwipeThread(void *, wait_result_t) {
           &native_hid_input_events ? native_hid_input_events[6] : 0u,
           &native_hid_input_results ? native_hid_input_results[6] : -1);
     IOSleep(1500);
+    handleStandalonePhase("BOOT_UNLOCK", false);
 
     auto benchDeadlineAbs = [](uint32_t ms) -> uint64_t {
         uint64_t add = 0;

@@ -10,6 +10,18 @@
 static uint32_t wifiRailBases[Nt01Wifi::railCount];
 static bool wifiRailBasesReady;
 
+static const char *const kCamRailNames[8] = {"ldom5", "ldom1", "ldom2", "ldom6", "bobb1", "ldoi2", "ldoi3", "mmcx.lvl"};
+static QcomRpmhResource *camRailRes = nullptr;
+static bool camRailResReady = false;
+extern "C" int nt01_cam_cmd_db_info(unsigned idx, uint32_t *address, uint16_t *levels, unsigned *levelCount) {
+    if (idx >= 8 || !__atomic_load_n(&camRailResReady, __ATOMIC_ACQUIRE) || !camRailRes) return -11;
+    if (address) *address = camRailRes[idx].address;
+    if (levelCount) *levelCount = camRailRes[idx].level_count;
+    if (levels && camRailRes[idx].level_count)
+        memcpy(levels, camRailRes[idx].levels, camRailRes[idx].level_count * sizeof(uint16_t));
+    return 0;
+}
+
 static uint32_t cnoc[5]{};
 extern "C" void nt01_hfi_cnoc(uint32_t *out){memcpy(out,cnoc,sizeof(cnoc));}
 static uint32_t bcmResources[16]{};
@@ -61,21 +73,41 @@ IOService *Nt01DisplayCmdDb::probe(IOService *nub,SInt32 *score) {
             const volatile uint8_t *bytes=reinterpret_cast<const volatile uint8_t *>(map->getVirtualAddress());
             finalState=DisplayCmdDb::read(bytes,DisplayCmdDb::aperture,snapshot,false,&why)==DisplayCmdDb::Status::Ok ? Ready : RejectedFormat;
             if (finalState==Ready) {
-                if (Nt01Wifi::flagEnabled("nt01-wifi-rails")) {
+                unsigned camVal = 0;
+                const bool needCam = PE_parse_boot_argn("cam", &camVal, sizeof(camVal)) && camVal > 0;
+                const bool needWifi = Nt01Wifi::flagEnabled("nt01-wifi-rails");
+                if (needWifi || needCam) {
                     auto *copy = static_cast<uint8_t *>(IOMallocData(DisplayCmdDb::aperture));
                     if (copy) {
                         for (size_t i = 0; i < DisplayCmdDb::aperture; ++i)
                             copy[i] = bytes[i];
-                        bool complete = true;
-                        for (unsigned i = 0; i < Nt01Wifi::railCount && complete; ++i) {
-                            QcomRpmhResource resource{};
-                            complete = qcom_cmd_db_find(copy, DisplayCmdDb::aperture,
-                                Nt01Wifi::rails[i].name, &resource) == QcomRpmhOk;
-                            wifiRailBases[i] = resource.address;
+                        if (needWifi) {
+                            bool complete = true;
+                            for (unsigned i = 0; i < Nt01Wifi::railCount && complete; ++i) {
+                                QcomRpmhResource resource{};
+                                complete = qcom_cmd_db_find(copy, DisplayCmdDb::aperture,
+                                    Nt01Wifi::rails[i].name, &resource) == QcomRpmhOk;
+                                wifiRailBases[i] = resource.address;
+                            }
+                            __atomic_store_n(&wifiRailBasesReady,
+                                complete && Nt01Wifi::validAddresses(wifiRailBases), __ATOMIC_RELEASE);
+                        }
+                        if (needCam) {
+                            if (!camRailRes) {
+                                camRailRes = static_cast<QcomRpmhResource *>(IOMallocData(8 * sizeof(QcomRpmhResource)));
+                                if (camRailRes) memset(camRailRes, 0, 8 * sizeof(QcomRpmhResource));
+                            }
+                            bool ok = (camRailRes != nullptr);
+                            for (unsigned i = 0; i < 8 && ok; ++i) {
+                                QcomRpmhResource resource{};
+                                if (qcom_cmd_db_find(copy, DisplayCmdDb::aperture, kCamRailNames[i], &resource) == QcomRpmhOk)
+                                    camRailRes[i] = resource;
+                                else
+                                    ok = false;
+                            }
+                            __atomic_store_n(&camRailResReady, ok, __ATOMIC_RELEASE);
                         }
                         IOFreeData(copy, DisplayCmdDb::aperture);
-                        __atomic_store_n(&wifiRailBasesReady,
-                            complete && Nt01Wifi::validAddresses(wifiRailBases), __ATOMIC_RELEASE);
                     }
                 }
                 gpuValid=DisplayCmdDb::read(bytes,DisplayCmdDb::aperture,gpu,true,nullptr,false,true)==DisplayCmdDb::Status::Ok &&
@@ -193,4 +225,5 @@ extern "C" void nt01_dsi_vrm_identity(uint32_t *out) {
 #include "../manager/BcmReadTransport.inc"
 #include "../manager/AdspTransport.inc"
 #include "Nt01WifiPower.inc"
+#include "../manager/CamTransport.inc"
 

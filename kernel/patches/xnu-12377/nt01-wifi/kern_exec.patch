@@ -1,6 +1,7 @@
 --- a/kern_exec.c
 +++ b/kern_exec.c
-@@ -286,4 +286,13 @@
+@@ -285,6 +285,15 @@
+ extern void proc_apply_task_networkbg_internal(proc_t, thread_t);
  extern void task_set_did_exec_flag(task_t task);
  extern void task_clear_exec_copy_flag(task_t task);
 +extern void nt01_desktop_event(unsigned, uint32_t, uint32_t, const char *);
@@ -14,26 +15,206 @@
 +}
  proc_t proc_exec_switch_task(proc_t old_proc, proc_t new_proc, task_t old_task,
      task_t new_task, struct image_params *imgp, void **inherit);
-@@ -5635,4 +5644,5 @@
+ boolean_t task_is_active(task_t);
+@@ -5634,6 +5643,7 @@
+ 
  	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
  	if (!error && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
 +		if (!error) nt01_service_exec(p);
  		proc_knote(p, NOTE_EXEC);
  	}
-@@ -6295,4 +6305,5 @@
+ 
+@@ -6294,6 +6304,7 @@
+ 
  	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
  	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
 +		if (!error) nt01_service_exec(p);
  		proc_knote(p, NOTE_EXEC);
  	}
-@@ -8708,4 +8719,6 @@
+ 
+@@ -8645,8 +8656,117 @@
+ 	}
+ 	vnode_put(vp);
+ 	return error;
++}
++int native_ls_store_kept = 0;
++
++static unsigned
++native_ls_store_count_str_win(const uint8_t *buf, size_t start_min, size_t len, const char *needle)
++{
++	size_t nlen = strlen(needle);
++	if (!nlen || len < nlen || start_min + nlen > len) {
++		return 0;
++	}
++	unsigned cnt = 0;
++	size_t limit = len - nlen;
++	for (size_t i = start_min; i <= limit; ++i) {
++		if (buf[i] == (uint8_t)needle[0]) {
++			size_t k = 1;
++			while (k < nlen && buf[i + k] == (uint8_t)needle[k]) {
++				++k;
++			}
++			if (k == nlen) {
++				++cnt;
++			}
++		}
++	}
++	return cnt;
+ }
++
++static unsigned
++native_ls_store_count_str(const uint8_t *buf, size_t len, const char *needle)
++{
++	return native_ls_store_count_str_win(buf, 0, len, needle);
++}
++
++static void
++native_ls_store_is_healthy(const char *caches_dir, vfs_context_t ctx, unsigned *out_wx, unsigned *out_saf)
++{
++	static const size_t kChunk = 65536;
++	static const size_t kOverlap = 32;
++	static const char ls_prefix[] = "com.apple.LaunchServices-";
++	*out_wx = 0;
++	*out_saf = 0;
++	if (!caches_dir || !caches_dir[0]) {
++		return;
++	}
++	char (*entries)[64] = kalloc_data(16 * 64, Z_WAITOK);
++	uint8_t *buf = kalloc_data(kChunk + kOverlap, Z_WAITOK);
++	char *fpath = kalloc_data(384, Z_WAITOK);
++	if (!entries || !buf || !fpath) {
++		goto out;
++	}
++	unsigned n = 0;
++	if (native_ls_store_names(caches_dir, ls_prefix, entries, 16, &n)) {
++		goto out;
++	}
++	for (unsigned i = 0; i < n; ++i) {
++		snprintf(fpath, 384, "%s/%s", caches_dir, entries[i]);
++		vnode_t vp = NULLVP;
++		uint64_t sz = 0;
++		if (vnode_lookup(fpath, 0, &vp, ctx) == 0) {
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_WANTED(&va, va_data_size);
++			if (vnode_getattr(vp, &va, ctx) == 0 && VATTR_IS_SUPPORTED(&va, va_data_size)) {
++				sz = (uint64_t)va.va_data_size;
++			}
++			vnode_put(vp);
++		}
++		if (sz == 0) {
++			continue;
++		}
++		vnode_t fvp = NULLVP;
++		if (vnode_open(fpath, FREAD | O_NOFOLLOW, 0, 0, &fvp, ctx)) {
++			continue;
++		}
++		unsigned c_wx = 0, c_saf = 0;
++		size_t carry = 0;
++		for (uint64_t off = 0; off < sz;) {
++			size_t to_read = (size_t)((sz - off < kChunk) ? (sz - off) : kChunk);
++			int resid = 0;
++			int rerr = vn_rdwr(UIO_READ, fvp, (caddr_t)(buf + carry), (int)to_read, (off_t)off,
++			    UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++			size_t got = (!rerr && resid >= 0 && (size_t)resid <= to_read) ? (to_read - (size_t)resid) : 0;
++			if (rerr || got == 0) {
++				break;
++			}
++			size_t total = carry + got;
++			if (carry == 0) {
++				c_wx += native_ls_store_count_str(buf, total, "Weather.app");
++				c_saf += native_ls_store_count_str(buf, total, "MobileSafari.app");
++			} else {
++				c_wx += native_ls_store_count_str_win(buf, carry - 11 + 1, total, "Weather.app");
++				c_saf += native_ls_store_count_str_win(buf, carry - 16 + 1, total, "MobileSafari.app");
++			}
++			off += got;
++			if (total >= kOverlap) {
++				memcpy(buf, buf + total - kOverlap, kOverlap);
++				carry = kOverlap;
++			} else {
++				carry = 0;
++			}
++		}
++		vnode_close(fvp, FREAD, ctx);
++		*out_wx += c_wx;
++		*out_saf += c_saf;
++	}
++out:
++	if (entries) kfree_data(entries, 16 * 64);
++	if (buf) kfree_data(buf, kChunk + kOverlap);
++	if (fpath) kfree_data(fpath, 384);
++}
++
+ static void
+ native_ls_store_drop(proc_t p, user_addr_t scratch)
+ {
+ 	/* LaunchServices keeps its database in the Library/Caches of lsd's data container, whose name is a UUID made when the Data store
+@@ -8673,6 +8793,8 @@
+ 		native_ls_store_status = -ENOMEM;
+ 		goto done;
+ 	}
++	static char caches_dir[256];
++	caches_dir[0] = 0;
+ 	for (size_t k = 0; k < sizeof(parents) / sizeof(parents[0]); ++k) {
+ 		unsigned count = 0;
+ 		if (native_ls_store_names(parents[k], "", containers, 128, &count)) {
+@@ -8685,16 +8807,44 @@
+ 				continue;
+ 			}
+ 			looked++;
++			if (n == 0) {
++				continue;
++			}
++			strlcpy(caches_dir, path, sizeof(caches_dir));
++			unsigned wx = 0, saf = 0;
++			native_ls_store_is_healthy(caches_dir, ctx, &wx, &saf);
++			uint32_t force_drop = 0;
++			(void)PE_parse_boot_argn("ls-store-drop", &force_drop, sizeof(force_drop));
++			if (force_drop != 1 && wx >= 5 && saf >= 5) {
++				native_ls_store_kept = 1;
++				printf("native_ls_store: keep (wx=%u saf=%u)\n", wx, saf);
++				continue;
++			}
++			printf("native_ls_store: drop (force=%u wx=%u saf=%u)\n", force_drop, wx, saf);
+ 			for (unsigned j = 0; j < n; ++j) {
+ 				snprintf(path, 256, "%s/%s/Library/Caches/%s", parents[k], containers[i], files[j]);
+ 				struct unlink_args request = {.path = scratch + 0xc00};
+ 				int32_t result = 0;
+ 				if (!copyout(path, request.path, strlen(path) + 1) && !unlink(p, &request, &result)) {
+ 					removed++;
+ 				}
++			}
++			{
++				static const char sdo_prefix[] = "SystemDataOnly-com.apple.LaunchServices-";
++				unsigned sdo_n = 0;
++				if (!native_ls_store_names(caches_dir, sdo_prefix, files, 8, &sdo_n)) {
++					for (unsigned j = 0; j < sdo_n; ++j) {
++						snprintf(path, 256, "%s/%s", caches_dir, files[j]);
++						struct unlink_args request = {.path = scratch + 0xc00};
++						int32_t result = 0;
++						if (!copyout(path, request.path, strlen(path) + 1) && !unlink(p, &request, &result)) {
++							removed++;
++						}
++					}
++				}
+ 			}
+ 		}
+ 	}
+ 	native_ls_store_status = removed * 1000 + looked;
+ done:
+ 	if (containers) {
+@@ -8707,6 +8857,8 @@
+ 		kfree_data(path, 256);
  	}
  }
 +#include <sys/stdio.h>
 +#include "Nt01WifiRestore.h"
  static void
  native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
-@@ -8715,4 +8728,8 @@
+ {
+@@ -8714,6 +8866,10 @@
+ 	if (!PE_parse_boot_argn("gpu-addon", &enabled, sizeof(enabled)) || enabled != 1) {
  		return;
  	}
 +	uint32_t wifi_restore = 0;
@@ -42,7 +223,9 @@
 +	}
  	native_gpu_addon_install(p, scratch);
  	static const char extensions_source[] = "/private/var/ngpu/addons", extensions_point[] = "/System/Library/Extensions";
-@@ -8750,20 +8767,24 @@
+ 	static const char daemons_source[] = "/private/var/ngpu/daemons", daemons_point[] = "/System/Library/LaunchDaemons";
+@@ -8749,22 +8905,26 @@
+ 	native_gpu_addon_mount(p, scratch, 0xa00, audio_source, sizeof(audio_source), audio_point, sizeof(audio_point),
  	    "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver", "/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist",
  	    &native_gpu_addon4_stage, &native_gpu_addon4_status);
 -	/* iPadOS 27 imports jobs from this precompiled dictionary. The owner
@@ -83,3 +266,4 @@
 +	}
  	/* Standard system paths retain launchd policy and dyld library lookup. */
  	uint32_t bluetooth_enabled = 0;
+ 	if (PE_parse_boot_argn("bluetooth", &bluetooth_enabled, sizeof(bluetooth_enabled)) && bluetooth_enabled == 1) {

@@ -1,0 +1,332 @@
+diff --git a/kernel/QcomUsbControl.h b/kernel/QcomUsbControl.h
+index 1fc8838..1678b32 100644
+--- a/kernel/QcomUsbControl.h
++++ b/kernel/QcomUsbControl.h
+@@ -9,6 +9,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include "Nt01UsbTouch.h"
++#include "Nt01UsbSnap.h"
+ 
+ /* The newline is part of the 128-byte request-frame ceiling. */
+ #define SXNU_CONTROL_FRAME_BYTES 128u
+@@ -28,7 +29,8 @@ enum sxnu_control_verb {
+     SXNU_CONTROL_VERB_SCREENSHOT,
+     SXNU_CONTROL_VERB_SHOTNEXT,
+     SXNU_CONTROL_VERB_TOUCH,
+-    SXNU_CONTROL_VERB_PHASE
++    SXNU_CONTROL_VERB_PHASE,
++    SXNU_CONTROL_VERB_SNAP
+ };
+ 
+ struct sxnu_control_frame {
+@@ -38,6 +40,7 @@ struct sxnu_control_frame {
+     enum sxnu_control_verb verb;
+     struct Nt01UsbTouch touch;
+     char phase_name[NT01_USB_PHASE_MAX];
++    uint32_t snap_scale;
+ };
+ 
+ struct sxnu_control_parser {
+@@ -135,6 +138,7 @@ sxnu_control_verb_name(enum sxnu_control_verb verb)
+     case SXNU_CONTROL_VERB_SHOTNEXT: return "SHOTNEXT";
+     case SXNU_CONTROL_VERB_TOUCH: return "TOUCH";
+     case SXNU_CONTROL_VERB_PHASE: return "PHASE";
++    case SXNU_CONTROL_VERB_SNAP: return "SNAP";
+     default: return "";
+     }
+ }
+@@ -216,6 +220,7 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
+     struct Nt01UsbTouch touch = {0, 0, 0, 0, 0};
+     char phase_name[NT01_USB_PHASE_MAX];
+     for (size_t i = 0; i < NT01_USB_PHASE_MAX; ++i) phase_name[i] = '\0';
++    uint32_t snap_scale = 0u;
+     const uint8_t *token = p + verb_start;
+     if (verb_bytes == 26u && token[0] == 'T' && token[1] == 'O' &&
+         token[2] == 'U' && token[3] == 'C' && token[4] == 'H' && token[5] == ':') {
+@@ -238,6 +243,23 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
+         }
+         phase_name[n] = '\0';
+         verb = SXNU_CONTROL_VERB_PHASE;
++    } else if (verb_bytes == 4u && token[0] == 'S' && token[1] == 'N' &&
++               token[2] == 'A' && token[3] == 'P') {
++        snap_scale = 1u;
++        verb = SXNU_CONTROL_VERB_SNAP;
++    } else if (verb_bytes >= 6u && verb_bytes <= 7u &&
++               token[0] == 'S' && token[1] == 'N' && token[2] == 'A' &&
++               token[3] == 'P' && token[4] == ':') {
++        uint32_t val = 0u;
++        int bad = 0;
++        for (size_t i = 5u; i < verb_bytes; ++i) {
++            if (token[i] < (uint8_t)'0' || token[i] > (uint8_t)'9') { bad = 1; break; }
++            val = val * 10u + (uint32_t)(token[i] - (uint8_t)'0');
++        }
++        if (!bad) {
++            snap_scale = val;
++            verb = SXNU_CONTROL_VERB_SNAP;
++        }
+     }
+     if (verb == SXNU_CONTROL_VERB_INVALID) return 0;
+     cursor++;
+@@ -252,6 +274,7 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
+     frame->verb = verb;
+     frame->touch = touch;
+     for (size_t i = 0; i < NT01_USB_PHASE_MAX; ++i) frame->phase_name[i] = phase_name[i];
++    frame->snap_scale = snap_scale;
+     return 1;
+ }
+ 
+@@ -274,7 +297,7 @@ sxnu_control_accept(const struct sxnu_control_state *state,
+ {
+     if (!state || !frame) return SXNU_CONTROL_VERB_INVALID;
+     if (frame->verb < SXNU_CONTROL_VERB_HELLO ||
+-        frame->verb > SXNU_CONTROL_VERB_PHASE) return SXNU_CONTROL_VERB_INVALID;
++        frame->verb > SXNU_CONTROL_VERB_SNAP) return SXNU_CONTROL_VERB_INVALID;
+     if (frame->verb == SXNU_CONTROL_VERB_HELLO)
+         return frame->session == 0 && frame->seq == 0 ?
+                SXNU_CONTROL_VERB_HELLO : SXNU_CONTROL_VERB_INVALID;
+@@ -290,7 +313,7 @@ sxnu_control_commit(struct sxnu_control_state *state,
+                     enum sxnu_control_verb accepted)
+ {
+     if (!state || !frame || accepted < SXNU_CONTROL_VERB_HELLO ||
+-        accepted > SXNU_CONTROL_VERB_PHASE || frame->verb != accepted) return 0;
++        accepted > SXNU_CONTROL_VERB_SNAP || frame->verb != accepted) return 0;
+     if (accepted == SXNU_CONTROL_VERB_HELLO)
+         return frame->session == 0 && frame->seq == 0;
+     if (!state->session || frame->seq == 0 || frame->session != state->session ||
+diff --git a/kernel/QcomXnuUsbDebug.c b/kernel/QcomXnuUsbDebug.c
+index 13e3723..87269a3 100644
+--- a/kernel/QcomXnuUsbDebug.c
++++ b/kernel/QcomXnuUsbDebug.c
+@@ -5,6 +5,7 @@
+ #include "QcomXnuUsbDebug.h"
+ #include "QcomUsbBuffer.h"
+ #include "QcomUsbControl.h"
++#include "Nt01UsbSnap.h"
+ #include "QcomUsbScreenshot.h"
+ #include "../usb/Dwc3.h"
+ #include "../soc/QcomUsbQualify.h"
+@@ -1069,6 +1070,56 @@ out:
+     return ret;
+ }
+ 
++extern int nt01_usb_snap_acquire(uint32_t scale, struct Nt01UsbSnapDesc *out) __attribute__((weak_import));
++extern void nt01_usb_snap_release(void) __attribute__((weak_import));
++
++static struct {
++    unsigned active;
++    unsigned end_pending;
++    uint32_t frame_id;
++    uint32_t offset;
++    struct Nt01UsbSnapDesc desc;
++} snap_stream;
++static uint32_t snap_next_id;
++static volatile unsigned snap_release_pending;
++
++static void snap_stream_pump_owned(void)
++{
++    char wire[NT01_USB_SNAP_WIRE_CAP];
++    if (!snap_stream.active || native.status.phase != QCOM_USB_DEBUG_ACTIVE ||
++        !dwc3_ready(native.core))
++        return;
++    while (snap_stream.active) {
++        size_t queued = dwc3_queued(native.core);
++        if (DWC3_TX_BYTES - queued <= 2048u) break;
++        size_t budget = (DWC3_TX_BYTES - queued) - 2048u;
++        if (snap_stream.offset < snap_stream.desc.encoded_bytes) {
++            size_t rem = (size_t)(snap_stream.desc.encoded_bytes - snap_stream.offset);
++            size_t chunk_len = rem > NT01_USB_SNAP_MAX_CHUNK ? NT01_USB_SNAP_MAX_CHUNK : rem;
++            size_t wire_len = nt01_usb_snap_format_chunk(
++                wire, sizeof(wire), snap_stream.frame_id, snap_stream.offset,
++                snap_stream.desc.data + snap_stream.offset, chunk_len);
++            if (!wire_len || wire_len > budget) break;
++            if (dwc3_queue(native.core, wire, wire_len) != wire_len) break;
++            snap_stream.offset += (uint32_t)chunk_len;
++        } else if (snap_stream.end_pending) {
++            size_t wire_len = nt01_usb_snap_format_end(
++                wire, sizeof(wire), snap_stream.frame_id,
++                snap_stream.desc.encoded_bytes, snap_stream.desc.crc32);
++            if (!wire_len || wire_len > budget) break;
++            if (dwc3_queue(native.core, wire, wire_len) != wire_len) break;
++            snap_stream.end_pending = 0u;
++            snap_stream.active = 0u;
++            __atomic_store_n(&snap_release_pending, 1u, __ATOMIC_RELEASE);
++            break;
++        } else {
++            snap_stream.active = 0u;
++            __atomic_store_n(&snap_release_pending, 1u, __ATOMIC_RELEASE);
++            break;
++        }
++    }
++}
++
+ static unsigned configured_ss_ma;
+ static int poll_owned(void)
+ {
+@@ -1076,6 +1127,7 @@ static int poll_owned(void)
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) return 0;
+     backlog_drain_owned();
+     loss_notice_owned();
++    snap_stream_pump_owned();
+     ret = dwc3_poll(native.core, 32);
+     __atomic_store_n(&configured_ss_ma, ret < 0 || native.status.io_failed ? 0u :
+                      dwc3_configured_ss_ma(native.core), __ATOMIC_RELEASE);
+@@ -1133,6 +1185,11 @@ static uint64_t control_mix(uint64_t value)
+ static void control_rotate_session_owned(void)
+ {
+     qcom_usb_shot_cancel();
++    if (snap_stream.active) {
++        snap_stream.active = 0u;
++        snap_stream.end_pending = 0u;
++        __atomic_store_n(&snap_release_pending, 1u, __ATOMIC_RELEASE);
++    }
+     uint64_t next = 0;
+     unsigned int attempt;
+     for (attempt = 0; attempt < 4u; attempt++) {
+@@ -1260,6 +1317,9 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     int touch_reserved = 0;
+     int phase_reserved = 0;
+     size_t shot_bytes = 0;
++    int snap_armed = 0;
++    uint32_t snap_id = 0;
++    struct Nt01UsbSnapDesc snap_desc = {0};
+ 
+     if (accepted == SXNU_CONTROL_VERB_INVALID) {
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+@@ -1289,6 +1349,54 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+             phase_reserved ? "OK" : "ERR", phase_reserved ? "queued" : reservation < 0 ? "unavailable" : "busy");
+         break;
+     }
++    case SXNU_CONTROL_VERB_SNAP: {
++        if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
++            &nt01_usb_snap_release) {
++            nt01_usb_snap_release();
++        }
++        if (snap_stream.active || __atomic_load_n(&control_reboot_requested, __ATOMIC_ACQUIRE)) {
++            reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR", "busy");
++            break;
++        }
++        if (!nt01_usb_snap_scale_valid(frame->snap_scale)) {
++            reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR", "bad-scale");
++            break;
++        }
++        if (!&nt01_usb_snap_acquire) {
++            reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR", "unavailable");
++            break;
++        }
++        const int rc = nt01_usb_snap_acquire(frame->snap_scale, &snap_desc);
++        if (rc != 1 || !snap_desc.data || !snap_desc.encoded_bytes) {
++            reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, "ERR",
++                rc == -1 ? "unavailable" : rc == -3 ? "busy" : "capture-failed");
++            break;
++        }
++        snap_id = ++snap_next_id;
++        if (!snap_id) snap_id = ++snap_next_id;
++        struct sxnu_control_writer writer;
++        sxnu_control_writer_init(&writer, reply, sizeof(reply));
++        (void)sxnu_control_reply_start(&writer, frame->session, frame->seq, frame->verb, "OK");
++        (void)sxnu_control_writer_text(&writer, " id=");
++        (void)sxnu_control_writer_decimal(&writer, snap_id);
++        (void)sxnu_control_writer_text(&writer, " width=");
++        (void)sxnu_control_writer_decimal(&writer, snap_desc.width);
++        (void)sxnu_control_writer_text(&writer, " height=");
++        (void)sxnu_control_writer_decimal(&writer, snap_desc.height);
++        (void)sxnu_control_writer_text(&writer, " scale=");
++        (void)sxnu_control_writer_decimal(&writer, snap_desc.scale);
++        (void)sxnu_control_writer_text(&writer, " fmt=rgb24 encoding=");
++        (void)sxnu_control_writer_text(&writer, nt01_usb_snap_encoding_name(snap_desc.encoding));
++        (void)sxnu_control_writer_text(&writer, " raw=");
++        (void)sxnu_control_writer_decimal(&writer, snap_desc.raw_bytes);
++        (void)sxnu_control_writer_text(&writer, " encoded=");
++        (void)sxnu_control_writer_decimal(&writer, snap_desc.encoded_bytes);
++        (void)sxnu_control_writer_text(&writer, " crc32=");
++        (void)sxnu_control_writer_hex(&writer, snap_desc.crc32, 8);
++        reply_bytes = sxnu_control_reply_finish(&writer);
++        snap_armed = reply_bytes != 0u;
++        break;
++    }
+ #if QUD_ENABLE_SCREENSHOT
+     case SXNU_CONTROL_VERB_SCREENSHOT: {
+         struct qcom_usb_screenshot_info info;
+@@ -1373,6 +1481,7 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     if (!reply_bytes) {
+         if (touch_reserved) nt01_usb_touch_finish(0);
+         if (phase_reserved) nt01_usb_phase_finish(0);
++        if (snap_armed && &nt01_usb_snap_release) nt01_usb_snap_release();
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         return;
+     }
+@@ -1380,11 +1489,19 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
+     if (!queued || !sxnu_control_commit(&usb_control_context.state, frame, accepted)) {
+         if (touch_reserved) nt01_usb_touch_finish(0);
+         if (phase_reserved) nt01_usb_phase_finish(0);
++        if (snap_armed && &nt01_usb_snap_release) nt01_usb_snap_release();
+         (void)__atomic_add_fetch(&control_rejected, 1u, __ATOMIC_RELAXED);
+         return;
+     }
+     if (touch_reserved) nt01_usb_touch_finish(1);
+     if (phase_reserved) nt01_usb_phase_finish(1);
++    if (snap_armed) {
++        snap_stream.desc = snap_desc;
++        snap_stream.frame_id = snap_id;
++        snap_stream.offset = 0u;
++        snap_stream.end_pending = 1u;
++        snap_stream.active = 1u;
++    }
+ #if QUD_ENABLE_SCREENSHOT
+     if (shot_bytes) (void)qcom_usb_shot_commit(shot_bytes);
+ #endif
+@@ -1629,6 +1746,27 @@ void qcom_usb_debug_poll(void)
+     release(flags);
+     if (observed)
+         control_service(control_bytes, control_bytes_count, generation, &control_status);
++    if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
++        &nt01_usb_snap_release) {
++        nt01_usb_snap_release();
++    }
++    if (snap_stream.active && native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
++        uint64_t start = counter();
++        uint64_t budget_ticks = (native.status.counter_frequency * 3u) / 2000u; /* ~1.5 ms */
++        for (unsigned iter = 0; iter < 64u && snap_stream.active; ++iter) {
++            if (budget_ticks && counter() - start >= budget_ticks) break;
++            delay_us(0, 25);
++            if (!acquire(&flags)) break;
++            int ok = poll_owned();
++            int ready = ok && dwc3_ready(native.core);
++            release(flags);
++            if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
++                &nt01_usb_snap_release) {
++                nt01_usb_snap_release();
++            }
++            if (!ok || !ready) break;
++        }
++    }
+ }
+ void qcom_usb_debug_panic_prepare(void)
+ {
+@@ -1704,6 +1842,11 @@ int qcom_usb_debug_stop(void)
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE && native.status.phase != QCOM_USB_DEBUG_IO_FAILED &&
+         !native.lease.active && !native.dma_lease.active && !native.cb_bypass.active && !native.status.vbus_owned && !native.status.phy_owned)
+         goto out;
++    if (snap_stream.active) {
++        snap_stream.active = 0u;
++        snap_stream.end_pending = 0u;
++        __atomic_store_n(&snap_release_pending, 1u, __ATOMIC_RELEASE);
++    }
+     __atomic_store_n(&configured_ss_ma, 0u, __ATOMIC_RELEASE);
+     native.deadline_active = 0;
+     if ((native.core_initialized && dwc3_stop(native.core)) ||
+@@ -1714,7 +1857,12 @@ int qcom_usb_debug_stop(void)
+     if (!restore_vbus() || !restore_lease() || !restore_phy()) { fail(QCOM_USB_DEBUG_RESTORE_FAILED, 0); goto out; }
+     native.status.phase = QCOM_USB_DEBUG_STOPPED; ret = 1;
+ out:
+-    release(flags); return ret;
++    release(flags);
++    if (__atomic_exchange_n(&snap_release_pending, 0u, __ATOMIC_ACQ_REL) &&
++        &nt01_usb_snap_release) {
++        nt01_usb_snap_release();
++    }
++    return ret;
+ }
+ /* CPU-only snapshot of the configuration accepted by the host. */
+ unsigned qcom_usb_configured_ss_ma(void);

@@ -17,6 +17,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <mach/kmod.h>
+#include <kern/task.h>
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *,
     const NativeAdrenoRingClock *, const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *,
@@ -40,6 +41,16 @@ extern "C" volatile uint32_t native_legacy_vsync_count;
 extern "C" {
     struct Nt01ClientRecordView { char name[20]; uint32_t opens, refused, closes, slot, peak_mib, last_refusal; };
     extern struct Nt01ClientRecordView native_adreno_client_log[8];
+    extern volatile int32_t native_adreno_client_pid[8];
+    extern volatile uint32_t native_adreno_bo_memory[8];
+    extern volatile uint32_t native_adreno_bo_owners[24][4];
+    extern volatile uint32_t native_adreno_import_owners[24][4];
+    struct proc;
+    typedef struct proc *nt01_proc_t;
+    nt01_proc_t proc_find(int);
+    int proc_rele(nt01_proc_t);
+    task_t proc_task(nt01_proc_t);
+    uint64_t get_task_phys_footprint(task_t);
     struct Nt01MetalDiagView {
         uint32_t opens, busy, bad, closes, reports, property_reads, foreign_opens, foreign_type, name_reads,
                  calls, last_selector, last_status, ext_entries, ext_selector, ext_status, ext_in, ext_out,

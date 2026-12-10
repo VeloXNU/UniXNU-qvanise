@@ -10,6 +10,20 @@ static const uint64_t kIovas[GpuBufferCount]={GpuSqeIova,GpuRingIova,GpuMemptrsI
     GpuPreemptRecordIova,GpuPreemptRecord1Iova,GpuPreemptSmmuIova,GpuPreemptSmmu1Iova,GpuRing1Iova,GpuMemptrs1Iova};
 static const size_t kBytes[GpuBufferCount]={GpuSqeBytes,GpuRingBytes,GpuPageBytes,GpuPageBytes,GpuPageBytes,
     GpuPreemptRecordBytes,GpuPreemptRecordBytes,GpuPageBytes,GpuPageBytes,GpuRingBytes,GpuPageBytes};
+NativeAdrenoGpuContext::~NativeAdrenoGpuContext()
+{
+    if(asid_lock_) {IOLockFree(asid_lock_);asid_lock_=nullptr;}
+}
+bool NativeAdrenoGpuContext::ensureAsidLock()
+{
+    if(__atomic_load_n(&asid_lock_,__ATOMIC_ACQUIRE))return true;
+    IOLock *fresh=IOLockAlloc();
+    if(!fresh)return false;
+    IOLock *expected=nullptr;
+    if(__atomic_compare_exchange_n(&asid_lock_,&expected,fresh,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return true;
+    IOLockFree(fresh);
+    return true;
+}
 IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,const unsigned slots[2],
     const uint16_t sids[2],void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
 {
@@ -18,7 +32,9 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
     if(used_)return kIOReturnBusy;
     if(!io || !slots || !sids || bank>63 || !asid || asid>0xffff || slots[0]>127 || slots[1]>127 ||
         slots[0]==slots[1])return kIOReturnBadArgument;
+    if(!ensureAsidLock())return kIOReturnNoMemory;
     used_=true;kernel_asid_=asid;
+    asids_[asid>>6]|=1ull<<(asid&63);
     IOReturn status=kIOReturnSuccess;
     auto step=[&](Step s) {report->step=s;if(progress)progress(s);};
     step(Allocate);
@@ -92,6 +108,7 @@ IOReturn NativeAdrenoGpuContext::adoptExternal(const ArmSmmu4KIo *io,const ArmSm
     if(used_)return kIOReturnBusy;
     if(!io || !streams || !cfg || bank>63 || !context_offset || !input_bits || !output_bits)
         return kIOReturnBadArgument;
+    if(!ensureAsidLock())return kIOReturnNoMemory;
     used_=true;external_=true;
     ext_io_=*io;ext_streams_=*streams;ext_cfg_=*cfg;
     ext_cfg_.ttbr0_switched=1;
@@ -129,18 +146,29 @@ IOReturn NativeAdrenoGpuContext::createVm(NativeAdrenoProcessVm **out)
     ArmSmmu4KStreamState *st_ptr=external_?&ext_streams_:smmu_.streamsHandle();
     const uint64_t ctx_off=external_?ext_context_offset_:smmu_.stateHandle()->context_offset;
     if(!ready_ || !base_cfg->ttbr0_switched || !ctx_off)return kIOReturnNotReady;
-    unsigned asid=0;
-    for(unsigned a=16;a<65536;++a)if(a!=kernel_asid_ && !(asids_[a>>6]>>(a&63)&1)) {asid=a;break;}
-    if(!asid) {native_adreno_table_switches[6]=uint32_t(kIOReturnNoResources);return kIOReturnNoResources;}
+    if(!ensureAsidLock())return kIOReturnNoMemory;
     NativeAdrenoProcessVm *p=new NativeAdrenoProcessVm;
     if(!p)return kIOReturnNoMemory;
+    unsigned asid=0;
+    IOLockLock(asid_lock_);
+    for(unsigned a=16;a<65536;++a)if(a!=kernel_asid_ && !(asids_[a>>6]>>(a&63)&1)) {
+        asid=a;
+        asids_[a>>6]|=1ull<<(a&63);
+        break;
+    }
+    IOLockUnlock(asid_lock_);
+    if(!asid) {
+        delete p;
+        __atomic_store_n(&native_adreno_table_switches[6],uint32_t(kIOReturnNoResources),__ATOMIC_RELAXED);
+        return kIOReturnNoResources;
+    }
     const unsigned bits=external_?ext_output_bits_:uint32_t(smmu_.arena()->config.output_bits);
     const uint64_t aperture=UINT64_C(1)<<input_bits_;
-    native_adreno_table_switches[7]=2;
+    __atomic_store_n(&native_adreno_table_switches[7],2u,__ATOMIC_RELAXED);
     IOReturn status=NativeAdrenoPrepareSmmuMemory(&p->tables_,input_bits_,bits,0,aperture,0,size_t(aperture/4096),
         &p->arena_,&p->state_,&p->visibility_);
     if(!status) {
-        native_adreno_table_switches[7]=3;
+        __atomic_store_n(&native_adreno_table_switches[7],3u,__ATOMIC_RELAXED);
         /* The kernel table's context image with this table as the lower region and its own ASID. */
         p->config_=*base_cfg;
         if(external_) {p->config_.upper=nullptr;p->config_.upper_tables=nullptr;}
@@ -149,32 +177,41 @@ IOReturn NativeAdrenoGpuContext::createVm(NativeAdrenoProcessVm **out)
         NativeAdrenoVmRegion lower={&p->tables_,&p->arena_,&p->state_};
         p->vm_.keepStreamsOnFailure();
         status=p->vm_.attach(io_ptr,&p->config_,st_ptr,&lower,nullptr,1048576,262144);
-        if(status)native_adreno_table_switches[7]=0x30|uint32_t(p->vm_.lastResult().operation)<<8;
+        if(status)__atomic_store_n(&native_adreno_table_switches[7],0x30u|(uint32_t(p->vm_.lastResult().operation)<<8),__ATOMIC_RELAXED);
         if(!status)p->attached_=true;
     }
     if(!external_) {
         for(unsigned i=0;!status && i<GpuBufferCount;++i) {
-            native_adreno_table_switches[7]=4+i;
+            __atomic_store_n(&native_adreno_table_switches[7],4u+i,__ATOMIC_RELAXED);
             status=p->vm_.map(&buffers_[i],0,kIovas[i],i?3u:5u,0,2,&p->handles_[i]);
         }
     }
     if(status) {
-        native_adreno_table_switches[6]=uint32_t(status);
-        /* Nothing ran on the table: undo what can be undone; a poisoned VM keeps its memory. */
+        __atomic_store_n(&native_adreno_table_switches[6],uint32_t(status),__ATOMIC_RELAXED);
+        /* Nothing ran on the table: undo what can be undone; a poisoned VM keeps its memory and its ASID reserved. */
+        bool freed_cleanly=false;
         if(!p->vm_.poisoned()) {
             bool clean=true;
             for(auto &h:p->handles_)if(h) {if(p->vm_.unmap(h))clean=false;else h=0;}
             if(clean && p->attached_ && p->vm_.detach())clean=false;
-            if(clean && !p->tables_.release()) {delete p;return status;}
+            if(clean && !p->tables_.release()) {delete p;freed_cleanly=true;}
+        }
+        if(freed_cleanly) {
+            IOLockLock(asid_lock_);
+            asids_[asid>>6]&=~(1ull<<(asid&63));
+            IOLockUnlock(asid_lock_);
         }
         return status;
     }
-    native_adreno_table_switches[7]=0;
-    p->asid_=asid;asids_[asid>>6]|=1ull<<(asid&63);
-    ++live_vms_;
+    p->asid_=asid;
+    IOLockLock(asid_lock_);
+    const uint32_t live=live_vms_+1;
+    __atomic_store_n(&live_vms_,live,__ATOMIC_RELAXED);
+    __atomic_store_n(&native_adreno_table_switches[7],0u,__ATOMIC_RELAXED);
     native_adreno_table_switches[2]=native_adreno_table_switches[2]+1;
-    native_adreno_table_switches[4]=live_vms_;
-    if(live_vms_>native_adreno_table_switches[5])native_adreno_table_switches[5]=live_vms_;
+    native_adreno_table_switches[4]=live;
+    if(live>native_adreno_table_switches[5])native_adreno_table_switches[5]=live;
+    IOLockUnlock(asid_lock_);
     *out=p;
     return kIOReturnSuccess;
 }
@@ -190,11 +227,17 @@ IOReturn NativeAdrenoGpuContext::destroyVm(NativeAdrenoProcessVm *p)
         /* No TLB entry of the ASID is left and the table is not installed: its pages go back to the system. */
         status=p->tables_.release();
     }
-    if(status) {native_adreno_table_switches[6]=uint32_t(status)|0x80000000u;return status;}
-    asids_[p->asid_>>6]&=~(1ull<<(p->asid_&63));
-    --live_vms_;
-    native_adreno_table_switches[3]=native_adreno_table_switches[3]+1;
-    native_adreno_table_switches[4]=live_vms_;
+    if(status) {__atomic_store_n(&native_adreno_table_switches[6],uint32_t(status)|0x80000000u,__ATOMIC_RELAXED);return status;}
+    const unsigned asid=p->asid_;
+    if(ensureAsidLock()) {
+        IOLockLock(asid_lock_);
+        if(asid<65536u)asids_[asid>>6]&=~(1ull<<(asid&63));
+        const uint32_t live=live_vms_?live_vms_-1:0;
+        __atomic_store_n(&live_vms_,live,__ATOMIC_RELAXED);
+        native_adreno_table_switches[3]=native_adreno_table_switches[3]+1;
+        native_adreno_table_switches[4]=live;
+        IOLockUnlock(asid_lock_);
+    }
     delete p;
     return kIOReturnSuccess;
 }

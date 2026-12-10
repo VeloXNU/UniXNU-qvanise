@@ -228,6 +228,7 @@ extern int native_ufs_extra_fault(uint32_t *) __attribute__((weak_import));
 extern struct {uint32_t stage, scans, frames, beacons, bss_seen; int last_err;} nw_wifi_stats __attribute__((weak_import));
 extern volatile uint64_t nw_wifi_where[4] __attribute__((weak_import));
 extern volatile uint32_t native_dpu_stats[20] __attribute__((weak_import));
+extern volatile uint32_t native_camera_stats[16] __attribute__((weak_import));
 extern volatile uint32_t native_touch_jitter[3] __attribute__((weak_import));
 extern volatile uint32_t native_touch_hold[14] __attribute__((weak_import));
 extern char native_lookup_log[160][112] __attribute__((weak_import));
@@ -2319,6 +2320,15 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // Touch strokes in panel pixels as the digitizer published them (y mirrored, 0 = the edge the UI calls top): where each finger came
   // down and lifted, how long and over how many frames, and the extent of every contact so far (edge gestures need the outer pixels).
+  if (&native_camera_stats && native_camera_stats[0]) {
+    char row[220];
+    snprintf(row, sizeof row, "[camera] st=%u mode=%u err=%d rear=%06x(%x) front=%04x(%x) rails=%02x gdsc=%08x pll2=%08x mclk=%08x/%08x",
+             native_camera_stats[0], native_camera_stats[1], (int)native_camera_stats[2],
+             native_camera_stats[3], native_camera_stats[5], native_camera_stats[4], native_camera_stats[6],
+             native_camera_stats[7], native_camera_stats[8], native_camera_stats[9],
+             native_camera_stats[10], native_camera_stats[11]);
+    at = put(out, at, cap, row, sizeof row);
+  }
   if (&native_touch_stroke_count && &native_touch_strokes && &native_touch_extent && native_touch_stroke_count) {
     char row[160];
     const uint32_t n = native_touch_stroke_count;

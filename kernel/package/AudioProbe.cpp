@@ -180,7 +180,8 @@ struct Audio {
     ShengAdspChannel *channel;
     IOLock *lock;
     IOSimpleLock *ringLock;
-    struct {uint32_t length; uint8_t data[kMessage];} ring[kRing];
+    struct RingSlot {uint32_t length; uint8_t data[kMessage];};
+    RingSlot *ring;
     uint32_t ringHead, ringCount, token, handle;
     volatile uint32_t up;
     uint32_t toneMs, atten, mode;
@@ -854,17 +855,53 @@ void powerUpAmps() {
 #ifdef NT01_AUDIO
 void logAudioDiag(const char *tag) {
     const ShengAudioDiag *d = gAudio.ctl ? reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET) : nullptr;
-    IOLog("NT01_AUDIO_DIAG tag=%s open=%d req=%d ref=%d maps=%d peak=0x%x out_f=%llu late=%u holes=%u loads=%u unk=%u vol=%u/%u mix=%u wr=%u clk=%u/%d resync=%d\n",
+    IOLog("NT01_AUDIO_DIAG tag=%s open=%d req=%d ref=%d maps=%d peak=0x%x out_f=%llu in_f=%llu late=%u holes=%u loads=%u unk=%u vol=%u/%u mix=%u wr=%u inmiss=%u clk=%u/%d resync=%d\n",
           tag, native_audio_service[1], native_audio_service[3], native_audio_service[4],
           native_audio_service[5], (unsigned)native_audio_service[7],
           gAudio.ctl ? (unsigned long long)gAudio.ctl->out_frames : 0ULL,
+          gAudio.ctl ? (unsigned long long)gAudio.ctl->in_frames : 0ULL,
           gAudio.ctl ? gAudio.ctl->out_late : 0u,
           gAudio.ctl ? gAudio.ctl->out_holes : 0u,
           d ? d->loads : 0u, d ? d->count : 0u,
           d ? d->volume_milli : 0u, d ? d->volume_sets : 0u,
           d ? d->mix_peak : 0u, d ? d->writes : 0u,
+          d ? d->in_misses : 0u,
           d ? d->host_clock : 0u, d ? d->host_clock_result : -99,
           native_audio_sync[0]);
+    if (d && (d->writes > 0 || (gAudio.ctl && gAudio.ctl->in_frames > 0))) {
+        IOLog("NT01_AUDIO_IO tag=%s writes=%u ahead=%d..%d behind=%d..%d gaps=%u/%u overlaps=%u/%u skew=%d..%d\n",
+              tag, d->writes, d->ahead_min, d->ahead_max, d->behind_min, d->behind_max,
+              d->gaps, d->gap_frames, d->overlaps, d->overlap_max, d->skew_min, d->skew_max);
+    }
+    if (d && d->count) {
+        char buf[256];
+        int n = snprintf(buf, sizeof buf, "NT01_AUDIO_UNK tag=%s n=%u", tag, d->count);
+        for (unsigned i = 0; i < d->count && i < SHENG_AUDIO_DIAG_SLOTS && n > 0 && n < (int)sizeof buf - 16; ++i) {
+            const uint32_t s = d->selector[i], w = d->where[i];
+            n += snprintf(buf + n, sizeof buf - (size_t)n, " %c%c%c%c@%u%c",
+                          (char)(s >> 24), (char)(s >> 16), (char)(s >> 8), (char)s, w >> 24, (char)(w & 0xff));
+        }
+        IOLog("%s\n", buf);
+    }
+    if (gAudio.ctl) {
+        const ShengAudioTrace *tr = reinterpret_cast<const ShengAudioTrace *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_TRACE_OFFSET);
+        const unsigned total = tr->count < SHENG_AUDIO_TRACE_SLOTS ? tr->count : SHENG_AUDIO_TRACE_SLOTS;
+        for (unsigned first = 0; first < total; first += 16) {
+            char buf[256];
+            int n = snprintf(buf, sizeof buf, "NT01_AUDIO_TRACE tag=%s %u/%u", tag, first, total);
+            for (unsigned i = first; i < total && i < first + 16 && n > 0 && n < (int)sizeof buf - 14; ++i) {
+                const uint32_t s = tr->entry[i][0], w = tr->entry[i][1];
+                if (w & 8) {
+                    n += snprintf(buf + n, sizeof buf - (size_t)n, " throw@%x", s);
+                    continue;
+                }
+                const char kind = (char)((w & 4) ? 'V' : (w & 1) ? ((w & 2) ? 'S' : 's') : ((w & 2) ? 'G' : 'g'));
+                n += snprintf(buf + n, sizeof buf - (size_t)n, " %c%c%c%c%u%c%c",
+                              (char)(s >> 24), (char)(s >> 16), (char)(s >> 8), (char)s, w >> 24, (char)((w >> 16) & 0xff), kind);
+            }
+            IOLog("%s\n", buf);
+        }
+    }
 }
 #endif
 
@@ -1020,6 +1057,10 @@ void handle(const ArAnswer &a) {
 // Serves requests and answers until the end of time; with ms > 0 it returns after ms (the test tone).
 void serve(uint32_t ms) {
     const uint64_t end = ms ? nowMs() + ms : 0;
+#ifdef NT01_AUDIO
+    uint64_t openedAt = 0, lastDiagAt = 0;
+    uint32_t lastUnk = 0, lastTrace = 0;
+#endif
     for (;;) {
         const uint32_t want = __atomic_load_n(&gAudio.want, __ATOMIC_ACQUIRE);
         if (!ms) {
@@ -1029,6 +1070,21 @@ void serve(uint32_t ms) {
             else if (gAudio.running && nowMs() - gAudio.stopAsked >= kKeepMs) {gAudio.stopAsked = 0; stopOutput();}
             if ((want & ShengAudioInputRunning) && !gAudio.capturing) startInput();
             if (!(want & ShengAudioInputRunning) && gAudio.capturing) stopInput();
+#ifdef NT01_AUDIO
+            if (native_audio_service[1] > 0 && gAudio.ctl) {
+                const uint64_t now = nowMs();
+                if (!openedAt) openedAt = now;
+                const ShengAudioDiag *d = reinterpret_cast<const ShengAudioDiag *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_DIAG_OFFSET);
+                const ShengAudioTrace *tr = reinterpret_cast<const ShengAudioTrace *>(reinterpret_cast<const uint8_t *>(gAudio.ctl) + SHENG_AUDIO_TRACE_OFFSET);
+                if ((!lastDiagAt && now - openedAt >= 8000) ||
+                    (lastDiagAt && now - lastDiagAt >= 15000 && (d->count != lastUnk || tr->count != lastTrace))) {
+                    lastDiagAt = now;
+                    lastUnk = d->count;
+                    lastTrace = tr->count;
+                    logAudioDiag("poll");
+                }
+            }
+#endif
         }
         ArAnswer a;
         if (nextAnswer(a, gAudio.running || gAudio.capturing ? 100 : 1000)) handle(a);
@@ -1686,7 +1742,9 @@ extern "C" void sheng_audio_probe(void) {
     if (!sheng_adsp_channel || !sheng_adsp_send) {fail(1); return;}
     gAudio.lock = IOLockAlloc();
     gAudio.ringLock = IOSimpleLockAlloc();
-    if (!gAudio.lock || !gAudio.ringLock) {fail(2); return;}
+    gAudio.ring = static_cast<Audio::RingSlot *>(IOMallocData(kRing * sizeof(Audio::RingSlot)));
+    if (!gAudio.lock || !gAudio.ringLock || !gAudio.ring) {fail(2); return;}
+    memset(gAudio.ring, 0, kRing * sizeof(Audio::RingSlot));
     thread_t thread;
     if (kernel_thread_start(audioThread, nullptr, &thread) != KERN_SUCCESS) {fail(3); return;}
     thread_deallocate(thread);

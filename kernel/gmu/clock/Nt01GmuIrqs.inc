@@ -4,18 +4,37 @@ struct GmuInterrupt {
     uint32_t readers,entries,seen;
 };
 static GmuInterrupt gmuInterrupts[]={{336,0x8006,nullptr,0,0,0},{337,0x29,nullptr,0,0,0}};
+static void (*volatile gGmuMsgqIrqHook)(void) = nullptr;
+static volatile uint32_t gGmuMsgqIrqCount = 0;
+static volatile uint32_t gGmuMsgqIrqEmpty = 0;
+static volatile uint32_t gGmuMsgqIrqStormMasked = 0;
 static void handleGmuInterrupt(void *cookie){
     auto &line=*static_cast<GmuInterrupt*>(cookie);
     __atomic_add_fetch(&line.readers,1,__ATOMIC_ACQ_REL);
     auto src=__atomic_load_n(&line.source,__ATOMIC_ACQUIRE);
     if(src){
+        const uint32_t mask=__atomic_load_n(&line.mask,__ATOMIC_ACQUIRE);
         uint32_t raw=loadGpuClock(src+1);
-        uint32_t ack=line.id==336?(raw&line.mask):raw;
+        uint32_t ack=line.id==336?(raw&mask):raw;
         if(ack)write(src,ack);
         __atomic_fetch_or(&line.seen,raw,__ATOMIC_RELAXED);
+        if(line.id==336 && (mask&1u)){
+            if(raw&1u){
+                __atomic_store_n(&gGmuMsgqIrqEmpty,0u,__ATOMIC_RELAXED);
+                __atomic_add_fetch(&gGmuMsgqIrqCount,1u,__ATOMIC_RELAXED);
+                void (*hook)(void)=__atomic_load_n(&gGmuMsgqIrqHook,__ATOMIC_ACQUIRE);
+                if(hook)hook();
+            }else if(!ack){
+                if(__atomic_add_fetch(&gGmuMsgqIrqEmpty,1u,__ATOMIC_RELAXED)>100000u){
+                    __atomic_store_n(&line.mask,0x8006u,__ATOMIC_RELEASE);
+                    write(src+2,~0x8006u);
+                    __atomic_store_n(&gGmuMsgqIrqStormMasked,1u,__ATOMIC_RELEASE);
+                }
+            }
+        }
         // CM3 remains in reset for this bounded exercise. Preserve unexpected
         // input for diagnosis and mask the line until the owner closes it.
-        if((line.id==336 && (raw&0x8000)) || (line.id==337 && (raw&line.mask)))
+        if((line.id==336 && (raw&0x8000)) || (line.id==337 && (raw&mask)))
             Nt01GmuMapping::armcpu_spi_mask_owned(line.id,&line,true);
     }
     __atomic_add_fetch(&line.entries,1,__ATOMIC_RELEASE);
@@ -92,4 +111,13 @@ template<class Ready> static void withActiveIrqs(IOService *nub,volatile uint32_
         if(s[38]==3 && s[39]==3 && s[51]==1 && !(s[52]&511))s[0]=4;
     }
     if(v[1])v[1]->release();if(v[0])v[0]->release();
+}
+static bool enableGmuMsgqIrq(void (*hook)(void)){
+    auto src=__atomic_load_n(&gmuInterrupts[0].source,__ATOMIC_ACQUIRE);
+    if(!src || !hook)return false;
+    __atomic_store_n(&gGmuMsgqIrqHook,hook,__ATOMIC_RELEASE);
+    __atomic_store_n(&gmuInterrupts[0].mask,0x8007u,__ATOMIC_RELEASE);
+    write(src,1u);
+    write(src+2,~0x8007u);
+    return (loadGpuClock(src+2)&1u)==0u;
 }

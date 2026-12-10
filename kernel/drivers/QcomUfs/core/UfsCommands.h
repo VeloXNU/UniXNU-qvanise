@@ -289,11 +289,14 @@ static IOReturn hostScsiIssue (const UfsSlot &slot, uint8_t lun, const uint8_t *
 }
 
 static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBytes, uint64_t deadline, uint32_t *scsiStatus,
-                               const void *buffer = nullptr, unsigned direction = 2)
+                               const void *buffer = nullptr, unsigned direction = 2,
+                               uint32_t *ocsOut = nullptr, uint32_t *senseOut = nullptr)
 {
   *scsiStatus = 0xffff;
+  if (senseOut) *senseOut = 0;
   uint32_t ocs = 0xf;
   IOReturn status = hostAwait (slot, dataBytes, deadline, &ocs, buffer, direction);
+  if (ocsOut) *ocsOut = ocs;
   if (status != kIOReturnSuccess) return status;
   const uint8_t tag = static_cast<uint8_t> (slot.entry);
   status = hostResponseHeader (slot, 0x21, lun, tag);
@@ -301,18 +304,22 @@ static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBy
   const uint8_t *rsp = slot.ucd + kRspOffset;
   *scsiStatus = (uint32_t (rsp[6]) << 8) | rsp[7];
   gRootDiagnostic.scsi = *scsiStatus;
-  gRootDiagnostic.residual = loadBe32 (rsp + 12);
+  const uint32_t residual = loadBe32 (rsp + 12);
+  gRootDiagnostic.residual = residual;
   unsigned length = (unsigned (rsp[10]) << 8) | rsp[11];
   if (length) {
     unsigned senseLength = (unsigned (rsp[32]) << 8) | rsp[33];
     if (length < 2 || senseLength > length - 2) return hostProtocolError (4);
     const uint8_t *sense = rsp + 34;
+    uint32_t senseCode = 0;
     if (senseLength >= 14 && ((sense[0] & 0x7f) == 0x70 || (sense[0] & 0x7f) == 0x71))
-      gRootDiagnostic.sense = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
+      senseCode = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
     else if (senseLength >= 4 && ((sense[0] & 0x7f) == 0x72 || (sense[0] & 0x7f) == 0x73))
-      gRootDiagnostic.sense = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
+      senseCode = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
+    gRootDiagnostic.sense = senseCode;
+    if (senseOut) *senseOut = senseCode;
   }
-  if (!*scsiStatus && ((rsp[1] & 0x60) || gRootDiagnostic.residual)) return hostProtocolError (6);
+  if (!*scsiStatus && ((rsp[1] & 0x60) || residual)) return hostProtocolError (6);
   IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;
   gRootDiagnostic.result = static_cast<uint32_t> (result);
   return result;
@@ -320,12 +327,13 @@ static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBy
 
 static IOReturn hostScsiDir (const UfsSlot &slot, uint8_t lun, const uint8_t *cdb, unsigned cdbLength, unsigned direction,
                              uint32_t dataBytes, uint32_t timeoutUs, uint32_t *scsiStatus,
-                             const UfsPrd *prd = nullptr, unsigned prds = 0, const void *buffer = nullptr)
+                             const UfsPrd *prd = nullptr, unsigned prds = 0, const void *buffer = nullptr,
+                             uint32_t *ocsOut = nullptr, uint32_t *senseOut = nullptr)
 {
   uint64_t deadline = 0;
   IOReturn status = hostScsiIssue (slot, lun, cdb, cdbLength, direction, dataBytes, timeoutUs, &deadline, scsiStatus, prd, prds, buffer);
   return status != kIOReturnSuccess ? status
-                                    : hostScsiAwait (slot, lun, dataBytes, deadline, scsiStatus, prds ? buffer : nullptr, direction);
+                                    : hostScsiAwait (slot, lun, dataBytes, deadline, scsiStatus, prds ? buffer : nullptr, direction, ocsOut, senseOut);
 }
 
 // The original read-only entry point: data, when present, always flows device -> host.
@@ -505,13 +513,19 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
   __atomic_fetch_add (prds ? &gDirectCommands : &gStagedCommands, 1, __ATOMIC_RELAXED);
   uint8_t cdb[10] = { 0x28, 0, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
-  uint32_t scsi = 0;
+  uint32_t scsi = 0, ocs = 0xf, sense = 0;
   IOReturn status;
   for (unsigned attempt = 0;; ++attempt) {
-    status = hostScsiDir (slot, lun, cdb, 10, 2, blocks * 4096U, 1000000, &scsi, prds ? prd : nullptr, prds, prds ? dst : nullptr);
+    ocs = 0xf;
+    sense = 0;
+    status = hostScsiDir (slot, lun, cdb, 10, 2, blocks * 4096U, 1000000, &scsi, prds ? prd : nullptr, prds, prds ? dst : nullptr, &ocs, &sense);
     if (!hostRetryable (status, scsi, attempt)) break;
   }
-  if (status == kIOReturnSuccess && !prds) {
+  if (__builtin_expect (status != kIOReturnSuccess, 0)) {
+#ifdef NT01_UFS_LOG_ERR
+    NT01_UFS_LOG_ERR (slot.index, slot.entry, lun, lba, blocks, prds, prds ? prd[0].addr : slot.dataPhys, status, ocs, scsi, sense);
+#endif
+  } else if (!prds) {
     memcpy (dst, slot.data, blocks * 4096U);
   }
   hostSlotGive (slot, pooled);

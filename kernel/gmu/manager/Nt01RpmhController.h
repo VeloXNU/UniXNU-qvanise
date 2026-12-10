@@ -21,6 +21,7 @@ public:
     virtual Nt01Rpmh::Status timeout(Nt01Rpmh::Ticket);
     virtual Nt01Rpmh::Status collect(Nt01Rpmh::Transport *,unsigned,Nt01Rpmh::Completion &);
     int qualifyWifiRails(const uint32_t *, int (*)());
+    int camRpmhXfer(uint32_t, bool, uint32_t &);
     void snapshot(uint32_t *);
     uint32_t readActive(uint32_t *);
     void installCompletion(const uint32_t *,volatile uint32_t *);

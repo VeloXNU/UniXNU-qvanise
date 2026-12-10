@@ -2,6 +2,7 @@
 #ifndef NATIVE_ADRENO_GPU_CONTEXT_H
 #define NATIVE_ADRENO_GPU_CONTEXT_H
 #include "NativeAdrenoGmuContext.h"
+#include <IOKit/IOLib.h>
 
 /* The GPU's own SMMU context, built like the GMU's (NativeAdrenoGmuContext): a native4K lower-region (TTBR0) table
  * for a 0..2^ias GPU space (ias: the bank's input size from ID2.UBS, NativeAdrenoSmmuInputBits), its pages taken on demand, one context bank, the GPU's two streams routed to it, then the kernel buffers the
@@ -65,6 +66,7 @@ class NativeAdrenoGpuContext final {
 public:
     enum Step : uint32_t {Allocate=1,Prepare,Program,Attach,VmAttach,Map,Ready};
     NativeAdrenoGpuContext()=default;
+    ~NativeAdrenoGpuContext();
     NativeAdrenoGpuContext(const NativeAdrenoGpuContext &)=delete;
     NativeAdrenoGpuContext &operator=(const NativeAdrenoGpuContext &)=delete;
     /* The report is the GMU context's: route counts cover both streams. */
@@ -84,7 +86,8 @@ public:
     /* Only with every BO unmapped, the GPU idle and the table not installed (NativeAdrenoSubmit::forgetVm): drops its TLB entries, frees
      * the table and the ASID. A failure keeps the object (and its memory) for good. */
     IOReturn destroyVm(NativeAdrenoProcessVm *);
-    uint32_t liveVms() const {return live_vms_;}
+    uint32_t liveVms() const {return __atomic_load_n(&live_vms_,__ATOMIC_RELAXED);}
+    bool isExternal() const {return external_;}
     /* The bank's register image against the kernel table's context (TTBR0 excepted): the kit status, and out[] = SCTLR, TCR, TCR2,
      * MAIR0, TTBR1 lo, TTBR1 hi, CBAR, FSR as read. */
     IOReturn observeContext(uint32_t *kit_status,uint32_t out[8]) const;
@@ -102,6 +105,8 @@ public:
         uint64_t context_offset,unsigned asid,const ArmSmmu4KContextConfig *cfg,
         unsigned input_bits,unsigned output_bits);
 private:
+    bool ensureAsidLock();
+    IOLock *asid_lock_=nullptr;   /* leaf lock guarding asids_[], live_vms_ and switch counters; never held across table alloc/attach/release or g.lock */
     uint64_t asids_[1024]{};   /* bit n: ASID n in use */
     uint32_t live_vms_=0;
     unsigned kernel_asid_=0;

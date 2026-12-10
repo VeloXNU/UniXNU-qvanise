@@ -55,11 +55,13 @@ static void addRun(uint64_t base, uint64_t end, IOReturn *last)
 // A kernel that adopts the memory outside its window as VM memory (window-outside-memory-adoption.patch) owns these runs: the
 // driver gets none of them and takes its buffer objects from the VM as everything else does.
 extern "C" {extern uint32_t ml_outside_memory_pages __attribute__((weak_import));}
+extern "C" {extern volatile uint64_t qcom_memsetup_adopted_bytes __attribute__((weak_import));}
 
 extern "C" void sheng_gpu_pool_probe(void)
 {
     if (!native_adreno_pool_add) return;
     if (&ml_outside_memory_pages && ml_outside_memory_pages) return;
+    if (&qcom_memsetup_adopted_bytes && qcom_memsetup_adopted_bytes) return;
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
     if (!chosen) return;
     OSData *table = OSDynamicCast(OSData, chosen->getProperty("darwinboot-memory-outside"));
