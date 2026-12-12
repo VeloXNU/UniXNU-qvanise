@@ -17,7 +17,7 @@ static unsigned state=0;
 enum : unsigned { Idle, Preparing, Complete, InvalidPlan, AllocationFailed, InvalidPage, CopyFailed };
 
 static unsigned populate(const Nt01GmuRelease::Prepared &fw,Published &build,unsigned outputBits) {
-    if (!layout(fw,static_cast<uint32_t>(PAGE_SIZE),build.layout)) return InvalidPlan;
+    if (!layout(fw,4096u,build.layout)) return InvalidPlan;
     for (unsigned i=0;i<build.layout.count;++i) {
         const auto &r=build.layout.ranges[i];
         diagnosis={1,i,buffers[i].allocate(r.length,outputBits,false,r.length)};
@@ -28,10 +28,10 @@ static unsigned populate(const Nt01GmuRelease::Prepared &fw,Published &build,uns
         void *mem=md->getBytesNoCopy();
         if (!mem || md->getLength()!=r.length) return AllocationFailed;
         bzero(mem,r.length);
-        for (unsigned off=0;off<r.length;off+=PAGE_SIZE) {
+        for (unsigned off=0;off<r.length;off+=4096u) {
             IOByteCount span=0;
             auto pa=md->getPhysicalSegment(off,&span,kIOMemoryMapperNone);
-            if (!pa || (pa&(PAGE_SIZE-1)) || span<PAGE_SIZE) return InvalidPage;
+            if (!pa || (pa&4095u) || span<4096u) return InvalidPage;
             ++build.pages;
         }
     }

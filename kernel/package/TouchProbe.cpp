@@ -921,6 +921,7 @@ extern volatile uint32_t nt01_bofree_drains __attribute__((weak_import));
 extern volatile uint64_t nt01_hw_prof[12] __attribute__((weak_import));
 extern volatile uint32_t nt01_hw_pace_stats[3] __attribute__((weak_import));
 extern volatile uint64_t nt01_hw_split_gpu[6] __attribute__((weak_import));
+extern volatile uint64_t nt01_hw_preempt_stats[6] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_fence_exact[2] __attribute__((weak_import));
 extern volatile uint64_t nt01_abi_prof[16] __attribute__((weak_import));

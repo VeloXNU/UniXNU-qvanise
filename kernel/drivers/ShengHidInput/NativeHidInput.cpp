@@ -59,6 +59,22 @@ static const unsigned char descriptor[] __attribute__((section("__DATA_CONST,__c
     0x75,0x01,0x95,0x05,0x81,0x02,
     0x75,0x03,0x95,0x01,0x81,0x03,0xc0
 };
+// iPadOS 18 (nt01-ipados18): the standalone hardware-buttons device (buttonsOnly) publishes ONLY a Consumer Control application
+// collection, like Apple's own button services. A Generic Desktop/Keyboard collection makes backboardd/UIKit treat the device as an
+// attached hardware keyboard (no software keyboard in Spotlight, keyboard focus engine active on every view move: measured as
+// _UIFocusTreeLock / _UIFocusEnvironmentParentEnvironment in SpringBoard stalls, run 0x6ba90085). Report 1 is never sent, report 2
+// keeps its id and bit layout, so buttonsAction/tick are unchanged. Boot argument nt01-hid-kbd=1 restores the keyboard collection.
+static const unsigned char consumerDescriptor[] __attribute__((section("__DATA_CONST,__const"))) = {
+    0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,
+    0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x09,0xe2,0x15,0x00,0x25,0x01,
+    0x75,0x01,0x95,0x05,0x81,0x02,
+    0x75,0x03,0x95,0x01,0x81,0x03,0xc0
+};
+static bool buttonsKeyboardCollection() {
+    static int cached=-1;
+    if(cached<0){unsigned v=0;cached=(PE_parse_boot_argn("nt01-hid-kbd",&v,sizeof v) && v!=0)?1:0;}
+    return cached==1;
+}
 // Report 3: ten-finger Touch Screen collection (Tip Switch, Touch Valid, Contact Identifier, X, Y per finger, then Contact Count).
 // Touch Valid (0x47) is the finger confidence: IOHIDEventDriver turns a finger transducer whose value is 0 into a hand (palm), which
 // multi-finger and system edge gestures ignore, so every finger, down or lifting, sends 1.
@@ -700,6 +716,7 @@ public:
         unsigned char combined[sizeof(descriptor)+sizeof(touchDescriptor)];
         size_t size;
         if(touchOnly){size=sizeof(touchDescriptor);memcpy(combined,touchDescriptor,size);}
+        else if(buttonsOnly && !buttonsKeyboardCollection()){size=sizeof(consumerDescriptor);memcpy(combined,consumerDescriptor,size);}
         else{
             size=sizeof(descriptor);memcpy(combined,descriptor,size);
             // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver

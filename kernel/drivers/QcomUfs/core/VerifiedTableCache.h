@@ -128,6 +128,46 @@ static bool vrootTableEntry (VrootTableCache &cache, Ops &ops, const VrootTable 
   }
 }
 
+// Batched variant of vrootTableEntry: grabs all entries sharing a hash-table page under a single lock acquire.
+template <class Ops>
+static bool vrootTableEntries (VrootTableCache &cache, Ops &ops, const VrootTable &table, uint64_t firstBlock,
+                               uint32_t count, uint8_t *outHashes)
+{
+  if (!count) return true;
+  if (!cache.count || firstBlock > table.tableBytes / 32 || count > table.tableBytes / 32 - firstBlock) return false;
+  uint32_t done = 0;
+  while (done < count) {
+    const uint64_t blk = firstBlock + done;
+    const uint64_t page = blk / 128;
+    const uint32_t inPage = static_cast<uint32_t> (blk % 128);
+    if (page >= table.pages) return false;
+    const uint32_t leftInPage = 128U - inPage;
+    const uint32_t take = (count - done) < leftInPage ? (count - done) : leftInPage;
+    bool hit = false;
+    ops.lock ();
+    const uint32_t held = table.where[page];
+    if (held) {
+      VrootCacheEntry &entry = cache.entries[held - 1];
+      if (entry.state == kVrootValid) {
+        entry.used = ++cache.clock;
+        memcpy (outHashes + static_cast<size_t> (done) * 32U,
+                cache.pages + uint64_t (held - 1) * 4096ULL + static_cast<size_t> (inPage) * 32U,
+                static_cast<size_t> (take) * 32U);
+        cache.stats.hits += take;
+        hit = true;
+      }
+    }
+    ops.unlock ();
+    if (hit) {
+      done += take;
+    } else {
+      if (!vrootTableEntry (cache, ops, table, blk, outHashes + static_cast<size_t> (done) * 32U)) return false;
+      ++done;
+    }
+  }
+  return true;
+}
+
 // Forgets every page of `table` before its storage is released. No request may use the table any more.
 template <class Ops>
 static void vrootTableDrop (VrootTableCache &cache, Ops &ops, const VrootTable &table)

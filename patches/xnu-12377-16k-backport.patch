@@ -1,0 +1,2202 @@
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/bsd/kern/bsd_init.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/bsd/kern/bsd_init.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/bsd/kern/bsd_init.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/bsd/kern/bsd_init.c	2026-12-11 08:08:49
+@@ -110,6 +110,13 @@
+ #include <kern/zalloc.h>
+ #include <kern/ux_handler.h>            /* for ux_handler_setup() */
+ #include <kern/sched_hygiene.h>
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#include <kern/cpu_number.h>
++#include <kern/processor.h>
++#include <kern/debug.h>
++#include <os/log.h>
++#endif
+ 
+ #if (DEVELOPMENT || DEBUG)
+ #include <kern/debug.h>
+@@ -1410,6 +1417,159 @@
+ 	lock_trace = 1;
+ }
+ 
++
++#if XNU_QCOM_USB_DEBUG
++extern processor_t thread_bind(processor_t processor);
++extern void thread_terminate_self(void);
++
++static unsigned int qcom_usb_worker_state;
++static volatile kern_return_t qcom_usb_worker_start_result;
++
++static void
++qcom_usb_worker_wait(void)
++{
++	uint64_t deadline;
++
++	clock_interval_to_deadline(5, NSEC_PER_MSEC, &deadline);
++	if (assert_wait_deadline((event_t)&qcom_usb_worker_state,
++	    THREAD_UNINT, deadline) == THREAD_WAITING) {
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
++static void
++qcom_usb_worker(void *argument __unused, wait_result_t result __unused)
++{
++	struct qcom_usb_debug_status status = {0};
++	processor_t processor = cpu_to_processor(boot_cpu_id);
++	int control_enabled = 0;
++	int control_active = 0;
++
++	thread_set_thread_name(current_thread(), "qcom-usb-debug");
++	if (processor == PROCESSOR_NULL) {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		kprintf("QCOM USB WORKER master processor missing cpu=%d\n", boot_cpu_id);
++		goto stopped;
++	}
++	thread_bind(processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	if (cpu_number() != boot_cpu_id) {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		kprintf("QCOM USB WORKER bind failed cpu=%d master=%d\n", cpu_number(), boot_cpu_id);
++		goto stopped;
++	}
++
++	qcom_usb_debug_init();
++	qcom_usb_debug_get_status(&status);
++	if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++		kprintf("QCOM USB WORKER unavailable phase=%u error=%u qcom=%u dom=%u stage=%u core=%d hw0=0x%x io=%u\n",
++		    status.phase, status.error, status.qcom_result,
++		    status.domain_result, status.domain_stage,
++		    status.core_result, status.hwparams0, status.io_failed);
++		printf("QCOM USB WORKER unavailable phase=%u error=%u qcom=%u dom=%u stage=%u core=%d\n",
++		    status.phase, status.error, status.qcom_result,
++		    status.domain_result, status.domain_stage, status.core_result);
++		goto stopped;
++	}
++	qcom_usb_debug_worker_ready();
++	os_log_error(OS_LOG_DEFAULT, "QCOM MSGBUF CANARY v=1");
++	__atomic_store_n(&qcom_usb_worker_state, 2u, __ATOMIC_RELEASE);
++	kprintf("QCOM USB WORKER active cpu=%d period_ms=5 writer_mode=queued buffer=%llu\n",
++	    cpu_number(), status.buffer_capacity);
++	printf("QCOM USB WORKER active cpu=%d buffer=%llu\n", cpu_number(), status.buffer_capacity);
++	if (PE_parse_boot_argn("qcom-usb-ctl", &control_enabled, sizeof(control_enabled)) &&
++	    control_enabled == 1) {
++		if (!qcom_usb_debug_control_start()) {
++			kprintf("QCOM USB CONTROL unavailable\n");
++		} else {
++			control_active = 1;
++			qcom_usb_debug_get_status(&status);
++			kprintf("QCOM USB CONTROL active hook=%u\n", status.control_hook_owned);
++		}
++	}
++	(void)control_active;
++	for (;;) {
++		if (panic_active()) {
++			break;
++		}
++		qcom_usb_debug_get_status(&status);
++		if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++			break;
++		}
++		qcom_usb_debug_poll();
++		qcom_usb_worker_wait();
++	}
++
++stopped:
++	qcom_usb_debug_worker_stopped();
++	if (__atomic_load_n(&qcom_usb_worker_state, __ATOMIC_ACQUIRE) != 3u) {
++		__atomic_store_n(&qcom_usb_worker_state, 4u, __ATOMIC_RELEASE);
++	}
++	thread_bind(PROCESSOR_NULL);
++	thread_terminate_self();
++}
++
++static void
++qcom_usb_start_worker_once(void)
++{
++	thread_t thread = THREAD_NULL;
++	unsigned int expected = 0;
++	int enabled = 0;
++	kern_return_t result;
++
++	if (!PE_parse_boot_argn("qcom-usb-debug", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	if (!__atomic_compare_exchange_n(&qcom_usb_worker_state, &expected, 1u,
++	    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	result = kernel_thread_start(qcom_usb_worker, NULL, &thread);
++	qcom_usb_worker_start_result = result;
++	if (result == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		kprintf("QCOM USB WORKER start failed kr=%d\n", result);
++	}
++}
++#endif /* XNU_QCOM_USB_DEBUG */
++
++extern void nt01_g1_gmu_bringup(void);
++static unsigned int nt01_gmu_started;
++
++__attribute__((minsize, noinline)) static void
++nt01_gmu_start_thread(void *argument __unused, wait_result_t result __unused)
++{
++	uint64_t deadline;
++	for (int i = 0; i < 10; i++) {
++		clock_interval_to_deadline(50, NSEC_PER_MSEC, &deadline);
++		if (assert_wait_deadline((event_t)&nt01_gmu_started, THREAD_UNINT, deadline) == THREAD_WAITING) {
++			thread_block(THREAD_CONTINUE_NULL);
++		}
++	}
++	extern void thread_terminate_self(void);
++	nt01_g1_gmu_bringup();
++	thread_terminate_self();
++}
++
++__attribute__((minsize, noinline)) static void
++nt01_gmu_start_once(void)
++{
++	int enabled = 0;
++	unsigned int expected = 0;
++	thread_t th = THREAD_NULL;
++	if (!PE_parse_boot_argn("nt01-gmu-start", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	if (!__atomic_compare_exchange_n(&nt01_gmu_started, &expected, 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	if (kernel_thread_start(nt01_gmu_start_thread, NULL, &th) == KERN_SUCCESS) {
++		thread_deallocate(th);
++	}
++}
++
+ kern_return_t
+ bsd_autoconf(void)
+ {
+@@ -1417,6 +1577,9 @@
+ 	nt01_bsd_observe(NT01_BSD_KMINIT_CALL, 0, 0);
+ 	kminit();
+ 	nt01_bsd_observe(NT01_BSD_KMINIT_RETURN, 0, 0);
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_start_worker_once();
++#endif
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
+@@ -1443,6 +1606,7 @@
+ 	native_legacy_display_late_probe();
+ 	nt01_bsd_observe(NT01_BSD_DISPLAY_RETURN, 0, 0);
+ #endif
++	nt01_gmu_start_once();
+ 	return result;
+ }
+ 
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/bsd/kern/subr_prf.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/bsd/kern/subr_prf.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/bsd/kern/subr_prf.c	2026-12-03 16:19:53
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/bsd/kern/subr_prf.c	2026-12-02 13:09:21
+@@ -88,6 +88,9 @@
+ #include <sys/lock.h>
+ #include <sys/malloc.h>
+ #include <sys/msgbuf.h>
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
+ #include <sys/param.h>
+ #include <sys/proc_internal.h>
+ #include <sys/reboot.h>
+@@ -385,6 +388,11 @@
+ 			freetp = NULL;
+ 		}
+ 	}
++#if XNU_QCOM_USB_DEBUG
++	if ((pca->flags & (TOLOG | TOLOGLOCKED)) && c != '\0' && c != '\r' && c != 0177) {
++		qcom_usb_debug_enqueue_putc((char)c);
++	}
++#endif
+ 	if ((pca->flags & TOLOG) && c != '\0' && c != '\r' && c != 0177) {
+ 		log_putc((char)c);
+ 	}
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/makedefs/MakeInc.def /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/makedefs/MakeInc.def
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/makedefs/MakeInc.def	2026-12-03 16:19:54
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/makedefs/MakeInc.def	2026-12-11 08:07:37
+@@ -79,7 +79,7 @@
+ COMPONENT	= $(if $(word 2,$(subst /, ,$(RELATIVE_SOURCE_PATH))),$(word 2,$(subst /, ,$(RELATIVE_SOURCE_PATH))),$(firstword $(subst /, ,$(RELATIVE_SOURCE_PATH))))
+ COMPONENT_IMPORT_LIST = $(filter-out $(COMPONENT),$(COMPONENT_LIST))
+ 
+-MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -march=armv8.4-a
+ MACHINE_FLAGS_ARM64_T8101 = -DARM64_BOARD_CONFIG_T8101			-mcpu=apple-a14
+ MACHINE_FLAGS_ARM64_T8103 = -DARM64_BOARD_CONFIG_T8103                  -mcpu=apple-a14
+ MACHINE_FLAGS_ARM64_T6000 = -DARM64_BOARD_CONFIG_T6000			-mcpu=apple-a14
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm/arm_init.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm/arm_init.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm/arm_init.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm/arm_init.c	2026-12-11 08:11:55
+@@ -1,3 +1,9 @@
++#if XNU_QCOM_USB_DEBUG
++#include <QcomEarlyLog.h>
++#define QCOM_EARLY_STAGE(s) qcom_early_log_stage(s)
++#else
++#define QCOM_EARLY_STAGE(s) ((void)0)
++#endif
+ #include <kern/boot_progress.h>
+ /*
+  * Copyright (c) 2007-2024 Apple Inc. All rights reserved.
+@@ -121,7 +127,7 @@
+ #if SCHED_HYGIENE_DEBUG
+ 
+ #if XNU_PLATFORM_iPhoneOS
+-#define DEFAULT_INTERRUPT_MASKED_TIMEOUT 12000   /* 500us */
++#define DEFAULT_INTERRUPT_MASKED_TIMEOUT 0       /* NT01: disabled for perf */
+ #elif XNU_PLATFORM_XROS
+ #define DEFAULT_INTERRUPT_MASKED_TIMEOUT 12000   /* 500us */
+ #else
+@@ -131,7 +137,7 @@
+ TUNABLE_DT_WRITEABLE(sched_hygiene_mode_t, interrupt_masked_debug_mode,
+     "machine-timeouts", "interrupt-masked-debug-mode",
+     "interrupt-masked-debug-mode",
+-    SCHED_HYGIENE_MODE_PANIC,
++    SCHED_HYGIENE_MODE_OFF,
+     TUNABLE_DT_CHECK_CHOSEN);
+ 
+ MACHINE_TIMEOUT_DEV_WRITEABLE(interrupt_masked_timeout, "interrupt-masked",
+@@ -588,7 +594,9 @@
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	boot_progress_stage("arm_vm_init enter");
++	QCOM_EARLY_STAGE("arm_vm_init_begin");
+ 	arm_vm_init(xmaxmem, args);
++	QCOM_EARLY_STAGE("arm_vm_init_returned");
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+ 	if (debug_boot_arg) {
+@@ -603,7 +611,9 @@
+ 
+ 	/* Setup debugging output. */
+ 	const unsigned int serial_exists = serial_init();
++	QCOM_EARLY_STAGE("serial_init_returned");
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	QCOM_EARLY_STAGE("kprintf_startup_ready");
+ 	kprintf("kprintf initialized\n");
+ 
+ 	serialmode = 0;
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm/pmap/pmap.h /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm/pmap/pmap.h
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm/pmap/pmap.h	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm/pmap/pmap.h	2026-12-11 08:07:37
+@@ -120,6 +120,11 @@
+  * The physical and virtual bases may each straddle an extra 1 GiB region.
+  */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 16)
++#elif !defined(APPLE_ARM64_ARCH_FAMILY)
++/* Non-Apple targets may have (virtBase - physBase) unaligned to 32 MiB L2 blocks
++ * under 16 KiB pages, requiring L3 KVA bootstrap tables.
++ */
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 10)
+ #else /* defined(ARM_LARGE_MEMORY) */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
+ #endif /* defined(ARM_LARGE_MEMORY) */
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm/preemption_disable.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm/preemption_disable.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm/preemption_disable.c	2026-12-03 16:19:54
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm/preemption_disable.c	2026-12-11 08:11:55
+@@ -234,8 +234,8 @@
+ uint64_t _Atomic PERCPU_DATA_HACK_78750602(preemption_disable_max_mt);
+ 
+ #if XNU_PLATFORM_iPhoneOS
+-#define DEFAULT_PREEMPTION_TIMEOUT 120000 /* 5ms */
+-#define DEFAULT_PREEMPTION_MODE SCHED_HYGIENE_MODE_PANIC
++#define DEFAULT_PREEMPTION_TIMEOUT 0      /* NT01: disabled for perf */
++#define DEFAULT_PREEMPTION_MODE SCHED_HYGIENE_MODE_OFF
+ #elif XNU_PLATFORM_XROS
+ #define DEFAULT_PREEMPTION_TIMEOUT 24000  /* 1ms */
+ #define DEFAULT_PREEMPTION_MODE SCHED_HYGIENE_MODE_PANIC
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/arm_vm_init.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/arm_vm_init.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/arm_vm_init.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/arm_vm_init.c	2026-12-11 08:25:37
+@@ -83,7 +83,8 @@
+  * perspective, but it is only modified before we actually switch away from
+  * the bootstrap page tables.
+  */
+-SECURITY_READ_ONLY_LATE(uint8_t) bootstrap_pagetables[BOOTSTRAP_TABLE_SIZE] __attribute__((aligned(ARM_PGBYTES)));
++__attribute__((section("__BOOTDATA,__data"), aligned(ARM_PGBYTES)))
++uint8_t bootstrap_pagetables[BOOTSTRAP_TABLE_SIZE] = {0};
+ 
+ /*
+  * Denotes the end of xnu.
+@@ -1142,11 +1143,11 @@
+ 	arm_vm_page_granular_helper(start, align_start, start, pa_offset, pte_prot_APX, pte_prot_XN, granule, guarded, deferred_ttep_pair, deferred_tte_pair);
+ 
+ 	while ((_end - align_start) >= ARM_TT_L2_SIZE) {
+-		if (!(granule & ARM64_GRANULE_ALLOW_BLOCK)) {
++		pmap_paddr_t pa = align_start - gVirtBase + gPhysBase - pa_offset;
++		if (!(granule & ARM64_GRANULE_ALLOW_BLOCK) || ((pa & ARM_TT_L2_OFFMASK) != 0)) {
+ 			arm_vm_page_granular_helper(align_start, align_start + ARM_TT_L2_SIZE, align_start + 1, pa_offset,
+ 			    pte_prot_APX, pte_prot_XN, granule, guarded, deferred_ttep_pair, deferred_tte_pair);
+ 		} else {
+-			pmap_paddr_t pa = align_start - gVirtBase + gPhysBase - pa_offset;
+ 			assert((pa & ARM_TT_L2_OFFMASK) == 0);
+ 			tt_entry_t *tte2;
+ 			tt_entry_t tmplate;
+@@ -1699,7 +1700,21 @@
+ 
+ 	cpu_stack_alloc(&BootCpuData);
+ 	arm64_replace_bootstack(&BootCpuData);
+-	ml_static_mfree(phystokv(segBOOTDATAB - gVirtBase + gPhysBase), segSizeBOOTDATA);
++	{
++		vm_offset_t bootdata_va = phystokv(segBOOTDATAB - gVirtBase + gPhysBase);
++		vm_offset_t bpt_va = phystokv((vm_offset_t)&bootstrap_pagetables - gVirtBase + gPhysBase);
++		vm_offset_t bpt_end = bpt_va + sizeof(bootstrap_pagetables);
++		if (bpt_va >= bootdata_va && bpt_end <= bootdata_va + segSizeBOOTDATA) {
++			if (bpt_va > bootdata_va) {
++				ml_static_mfree(bootdata_va, bpt_va - bootdata_va);
++			}
++			if (bootdata_va + segSizeBOOTDATA > bpt_end) {
++				ml_static_mfree(bpt_end, (bootdata_va + segSizeBOOTDATA) - bpt_end);
++			}
++		} else {
++			ml_static_mfree(bootdata_va, segSizeBOOTDATA);
++		}
++	}
+ 
+ #if __ARM_KERNEL_PROTECT__
+ 	arm_vm_populate_kernel_el0_mappings();
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/cpu.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/cpu.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/cpu.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/cpu.c	2026-12-11 08:27:34
+@@ -164,6 +164,72 @@
+ static uint32_t idle_proximate_io_wfe_masked = 0;
+ #endif
+ 
++uint32_t nt01_cpu_perf_score[16];
++uint32_t nt01_cpu_l2_kb[16];
++uint64_t nt01_cpu_midr[16];
++uint64_t nt01_cpu_mpidr[16];
++
++static void
++nt01_probe_cpu_topology_features(int cpu)
++{
++	if (cpu < 0 || cpu >= 16) {
++		return;
++	}
++	uint64_t midr = 0, mpidr = 0, clidr = 0, mmfr2 = 0, old_csselr = 0, ccsidr = 0;
++	__asm__ volatile ("mrs %0, MIDR_EL1" : "=r" (midr));
++	__asm__ volatile ("mrs %0, MPIDR_EL1" : "=r" (mpidr));
++	__asm__ volatile ("mrs %0, CLIDR_EL1" : "=r" (clidr));
++	__asm__ volatile ("mrs %0, ID_AA64MMFR2_EL1" : "=r" (mmfr2));
++
++	uint32_t l2_kb = 0;
++	if (((clidr >> 3) & 0x7ULL) != 0) {
++		__asm__ volatile ("mrs %0, CSSELR_EL1" : "=r" (old_csselr));
++		__asm__ volatile ("msr CSSELR_EL1, %0" : : "r" (2ULL));
++		__builtin_arm_isb(ISB_SY);
++		__asm__ volatile ("mrs %0, CCSIDR_EL1" : "=r" (ccsidr));
++		__asm__ volatile ("msr CSSELR_EL1, %0" : : "r" (old_csselr));
++		__builtin_arm_isb(ISB_SY);
++
++		uint64_t assoc, sets;
++		if (((mmfr2 >> 20) & 0xfULL) != 0) {
++			assoc = ((ccsidr >> 3) & 0x1fffffULL) + 1ULL;
++			sets = ((ccsidr >> 32) & 0xffffffULL) + 1ULL;
++		} else {
++			assoc = ((ccsidr >> 3) & 0x3ffULL) + 1ULL;
++			sets = ((ccsidr >> 13) & 0x7fffULL) + 1ULL;
++		}
++		uint32_t line_bytes = 16u << (uint32_t)(ccsidr & 0x7ULL);
++		l2_kb = (uint32_t)((sets * assoc * (uint64_t)line_bytes) >> 10);
++	}
++
++	uint32_t imp = (uint32_t)((midr >> 24) & 0xffULL);
++	uint32_t part = (uint32_t)((midr >> 4) & 0xfffULL);
++	uint32_t base = 200u;
++	if (imp == 0x41u) {
++		if (part == 0xd44u || part == 0xd48u || part == 0xd4eu ||
++		    part == 0xd82u || part == 0xd85u) {
++			base = 300u;
++		} else if (part == 0xd41u || part == 0xd47u || part == 0xd4du ||
++		    part == 0xd81u || part == 0xd87u) {
++			base = 200u;
++		} else if (part == 0xd05u || part == 0xd46u || part == 0xd80u) {
++			base = 100u;
++		} else {
++			base = 150u;
++		}
++	} else if (imp == 0x51u) {
++		uint32_t aff2 = (uint32_t)((mpidr >> 16) & 0xffULL);
++		uint32_t aff1 = (uint32_t)((mpidr >> 8) & 0xffULL);
++		base = 200u + (aff2 > 0u ? 100u : (aff1 >= 6u ? 100u : 0u));
++	}
++	uint32_t bonus = (l2_kb >= 1024u) ? 50u : ((l2_kb >= 512u) ? 25u : ((l2_kb >= 256u) ? 10u : 0u));
++	nt01_cpu_midr[cpu] = midr;
++	nt01_cpu_mpidr[cpu] = mpidr;
++	nt01_cpu_l2_kb[cpu] = l2_kb;
++	nt01_cpu_perf_score[cpu] = base + bonus;
++}
++
++
+ #if __ARM_GLOBAL_SLEEP_BIT__
+ volatile boolean_t arm64_stall_sleep = TRUE;
+ #endif
+@@ -745,6 +811,7 @@
+ 		}
+ 
+ 		do_cacheid();
++		nt01_probe_cpu_topology_features(cdp->cpu_number);
+ 
+ 		/* ARM_SMP: Assuming identical cpu */
+ 		do_debugid();
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/machine_routines.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/machine_routines.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/machine_routines.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/machine_routines.c	2026-12-11 08:08:49
+@@ -1877,8 +1877,14 @@
+ void
+ ml_io_unmap(vm_offset_t addr, vm_size_t sz)
+ {
+-	pmap_remove(kernel_pmap, addr, addr + sz);
+-	kmem_free(kernel_map, addr, sz);
++	if (sz == 0) {
++		return;
++	}
++	vm_offset_t base = trunc_page(addr);
++	vm_size_t alloc_size = round_page(addr + sz) - base;
++
++	pmap_remove(kernel_pmap, base, base + alloc_size);
++	kmem_free(kernel_map, base, alloc_size);
+ }
+ 
+ vm_map_address_t
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/start.s /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/start.s
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/arm64/start.s	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/arm64/start.s	2026-12-11 08:08:49
+@@ -472,6 +472,14 @@
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
++#if XNU_QCOM_USB_DEBUG
++	// Preserve x0 boot_args. PC-relative PA store before bootstrap mappings.
++	isb
++	mrs x9, CNTVCT_EL0
++	adrp x10, EXT(qcom_early_entry_ticks)@page
++	add x10, x10, EXT(qcom_early_entry_ticks)@pageoff
++	str x9, [x10]
++#endif
+ 
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+@@ -623,10 +631,69 @@
+ 	create_bootstrap_mapping x0,  x4,  x5, x1, x2, x6, x10, x11, x12, x13
+ 
+ 	/* Setup the KVA bootstrap mapping */
++	eor		x9, x14, x15
++	tst		x9, #(ARM_TT_L2_OFFMASK)
++	b.ne	Lkva_bootstrap_l3
+ 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
+ 	create_bootstrap_mapping x14, x15, x5, x3, x2, x9, x10, x11, x12, x13
++	b		Lbootstrap_tables_ready
+ 
+-	b Lbootstrap_tables_ready
++Lkva_bootstrap_l3:
++	mov		x9, #(1 << 27)
++	cmp		x24, x9
++	csel	x5, x24, x9, lo
++	lsr		x5, x5, #(ARM_TT_L3_SHIFT)
++	cbz		x5, Lbootstrap_tables_ready
++
++	add		x2, x2, PGBYTES
++	add		x10, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	cmp		x2, x10
++	b.hs	Lbootstrap_tables_exhausted
++	mov		x6, x2
++	create_l1_table_entry x14, x3, x6, x10, x11, x12
++
++Lkva_l3_next_table:
++	add		x2, x2, PGBYTES
++	add		x10, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	cmp		x2, x10
++	b.hs	Lbootstrap_tables_exhausted
++	mov		x7, x2
++
++	and		x9, x14, #(ARM_TT_L2_INDEX_MASK)
++	lsr		x9, x9, #(ARM_TT_L2_SHIFT)
++	lsl		x9, x9, #(TTE_SHIFT)
++	add		x9, x6, x9
++	mov		x10, #(ARM_TTE_BOOT_TABLE)
++	and		x11, x7, #(ARM_TTE_TABLE_MASK)
++	orr		x11, x10, x11
++	str		x11, [x9]
++
++	and		x9, x14, #(ARM_TT_L3_INDEX_MASK)
++	lsr		x9, x9, #(ARM_TT_L3_SHIFT)
++	mov		x8, #(TTE_PGENTRIES)
++	sub		x8, x8, x9
++	cmp		x5, x8
++	csel	x8, x5, x8, lo
++
++	add		x10, x7, x9, lsl #(TTE_SHIFT)
++	mov		x12, #(ARM_TTE_BOOT_BLOCK_LOWER | ARM_PTE_TYPE_VALID)
++	orr		x12, x12, #(ARM_PTE_NX)
++	and		x11, x15, #(ARM_PTE_MASK)
++	orr		x11, x11, x12
++	mov		x13, #(ARM_TT_L3_SIZE)
++	mov		x12, x8
++
++Lkva_l3_fill:
++	str		x11, [x10], #(1 << TTE_SHIFT)
++	add		x11, x11, x13
++	subs	x12, x12, #1
++	b.ne	Lkva_l3_fill
++
++	subs	x5, x5, x8
++	b.eq	Lbootstrap_tables_ready
++	add		x14, x14, x8, lsl #(ARM_TT_L3_SHIFT)
++	add		x15, x15, x8, lsl #(ARM_TT_L3_SHIFT)
++	b		Lkva_l3_next_table
+ Lbootstrap_tables_exhausted:
+ 	// MMU is still off. Stop with the offending cursor/end preserved for
+ 	// the early debugger rather than corrupting memory or forging a map.
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/console/serial_console.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/console/serial_console.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/console/serial_console.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/console/serial_console.c	2026-12-02 13:08:30
+@@ -47,6 +47,9 @@
+ #include <kern/cpu_data.h>
+ #include <kern/sched_prim.h>
+ #include <libkern/section_keywords.h>
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
+ 
+ #if __arm64__
+ #include <machine/machine_routines.h>
+@@ -532,6 +535,14 @@
+ void
+ console_write(char *str, int size)
+ {
++#if XNU_QCOM_USB_DEBUG
++	for (int offset = 0; offset < size;) {
++		int bytes = size - offset;
++		if (bytes > 16384) bytes = 16384;
++		(void)qcom_usb_debug_write(str + offset, (size_t)bytes);
++		offset += bytes;
++	}
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+@@ -617,6 +628,9 @@
+ void
+ console_write_unbuffered(char c)
+ {
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_putc(c);
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/console/serial_general.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/console/serial_general.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/console/serial_general.c	2026-12-03 16:19:54
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/console/serial_general.c	2026-12-02 13:08:30
+@@ -169,7 +169,10 @@
+ 		 * if boot-arg 'drain_uart_sync=1' is set, then
+ 		 * drain all the buffer right now and append new ch
+ 		 */
+-		if (serialmode & SERIALMODE_SYNCDRAIN) {
++		#if !XNU_QCOM_USB_DEBUG
++		if (serialmode & SERIALMODE_SYNCDRAIN)
++		#endif
++		{
+ 			info->str[info->pos] = '\0';
+ 			console_write(info->str, info->pos);
+ 			info->pos            = 0;
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/console/video_console.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/console/video_console.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/console/video_console.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/console/video_console.c	2026-12-02 11:41:01
+@@ -1288,12 +1288,16 @@
+ 
+ /* Rendered Font Size */
+ static uint32_t vc_rendered_font_size = 0;
++static uint32_t vc_text_scale = 1;
++static uint32_t vc_char_width = ISO_CHAR_WIDTH;
++static uint32_t vc_char_height = ISO_CHAR_HEIGHT;
++void vc_set_text_scale(uint32_t scale) { if (scale >= 1 && scale <= 2) vc_text_scale = scale; }
+ 
+ /* Size of a character in the table (bytes) */
+ static int vc_rendered_char_size = 0;
+ 
+ #define REN_MAX_DEPTH   32
+-static unsigned char vc_rendered_char[ISO_CHAR_HEIGHT * ((REN_MAX_DEPTH / 8) * ISO_CHAR_WIDTH)];
++static unsigned char vc_rendered_char[ISO_CHAR_HEIGHT * 2 * ((REN_MAX_DEPTH / 8) * ISO_CHAR_WIDTH * 2)];
+ 
+ #if defined(XNU_TARGET_OS_OSX)
+ #define CONFIG_VC_PROGRESS_METER_SUPPORT        1
+@@ -1338,7 +1342,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * (vc_char_height >> 2);
+ 	rowline = vinfo.v_rowscanbytes >> 2;
+ 	rowlongs = vinfo.v_rowbytes >> 2;
+ 
+@@ -1380,37 +1384,24 @@
+ static void
+ vc_render_char(unsigned char ch, unsigned char *renderptr, short newdepth)
+ {
+-	union {
+-		unsigned char  *charptr;
+-		unsigned short *shortptr;
+-		uint32_t  *longptr;
+-	} current;      /* current place in rendered font, multiple types. */
+-	unsigned char *theChar; /* current char in iso_font */
+-	int line;
+-
+-	current.charptr = renderptr;
+-	theChar = iso_font + (ch * ISO_CHAR_HEIGHT);
+-
+-	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
+-		unsigned char mask = 1;
+-		do {
+-			switch (newdepth) {
+-			case 8:
+-				*current.charptr++ = (*theChar & mask) ? 0xFF : 0;
+-				break;
+-			case 16:
+-				*current.shortptr++ = (*theChar & mask) ? 0xFFFF : 0;
+-				break;
+-
+-			case 30:
+-			case 32:
+-				*current.longptr++ = (*theChar & mask) ? 0xFFFFFFFF : 0;
+-				break;
+-			}
+-			mask <<= 1;
+-		} while (mask); /* while the single bit drops to the right */
+-		theChar++;
+-	}
++    const unsigned char *src = iso_font + (ch * 16); /* source font is always 8x16 */
++    const unsigned bpp = (newdepth + 7) / 8;
++    const unsigned cw = vc_char_width;
++    for (unsigned sy = 0; sy < 16; sy++) {
++        unsigned char bits = src[sy];
++        for (unsigned sx = 0; sx < 8; sx++) {
++            uint32_t value = (bits & (1u << sx)) ? 0xFFFFFFFFu : 0;
++            for (unsigned dy = 0; dy < vc_text_scale; dy++) {
++                unsigned char *row = renderptr + (size_t)(sy * vc_text_scale + dy) * cw * bpp;
++                for (unsigned dx = 0; dx < vc_text_scale; dx++) {
++                    unsigned char *p = row + (size_t)(sx * vc_text_scale + dx) * bpp;
++                    if (bpp == 1) p[0] = (unsigned char)value;
++                    else if (bpp == 2) { p[0] = (unsigned char)value; p[1] = (unsigned char)(value >> 8); }
++                    else { p[0] = (unsigned char)value; p[1] = (unsigned char)(value >> 8); p[2] = (unsigned char)(value >> 16); p[3] = (unsigned char)(value >> 24); }
++                }
++            }
++        }
++    }
+ }
+ 
+ static void
+@@ -1428,14 +1419,14 @@
+ 		theChar = (uint32_t*)(vc_rendered_char);
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+-	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH));
++	    (yy * vc_char_height * vinfo.v_rowbytes) +
++	    (xx * vc_char_width));
+ 
+ 	if (!attrs) {
+-		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attr? FLY !*/
++		for (i = 0; i < vc_char_height; i++) {         /* No attr? FLY !*/
+ 			uint32_t *store = where;
+ 			int x;
+-			for (x = 0; x < 2; x++) {
++			for (x = 0; x < (int)(vc_char_width * (vinfo.v_depth / 8) / 4); x++) {
+ 				uint32_t val = *theChar++;
+ 				val = (vc_color_back & ~val) | (vc_color_fore & val);
+ 				*store++ = val;
+@@ -1444,10 +1435,10 @@
+ 			where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
+ 		}
+ 	} else {
+-		for (i = 0; i < ISO_CHAR_HEIGHT; i++) { /* a little slower */
++		for (i = 0; i < vc_char_height; i++) { /* a little slower */
+ 			uint32_t *store = where, lastpixel = 0;
+ 			int x;
+-			for (x = 0; x < 2; x++) {
++			for (x = 0; x < (int)(vc_char_width * (vinfo.v_depth / 8) / 4); x++) {
+ 				uint32_t val = *theChar++, save = val;
+ 				if (attrs & ATTR_BOLD) { /* bold support */
+ 					if (lastpixel && !(save & 0xFF000000)) {
+@@ -1466,7 +1457,7 @@
+ 				if (attrs & ATTR_REVERSE) {
+ 					val = ~val;
+ 				}
+-				if (attrs & ATTR_UNDER && i == ISO_CHAR_HEIGHT - 1) {
++				if (attrs & ATTR_UNDER && i == vc_char_height - 1) {
+ 					val = ~val;
+ 				}
+ 
+@@ -1496,14 +1487,14 @@
+ 		theChar = (uint32_t*)(vc_rendered_char);
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+-	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 2));
++	    (yy * vc_char_height * vinfo.v_rowbytes) +
++	    (xx * vc_char_width * 2));
+ 
+ 	if (!attrs) {
+-		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
++		for (i = 0; i < vc_char_height; i++) {         /* No attrs ? FLY ! */
+ 			uint32_t *store = where;
+ 			int x;
+-			for (x = 0; x < 4; x++) {
++			for (x = 0; x < (int)(vc_char_width * (vinfo.v_depth / 8) / 4); x++) {
+ 				uint32_t val = *theChar++;
+ 				val = (vc_color_back & ~val) | (vc_color_fore & val);
+ 				*store++ = val;
+@@ -1512,10 +1503,10 @@
+ 			where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
+ 		}
+ 	} else {
+-		for (i = 0; i < ISO_CHAR_HEIGHT; i++) { /* a little bit slower */
++		for (i = 0; i < vc_char_height; i++) { /* a little bit slower */
+ 			uint32_t *store = where, lastpixel = 0;
+ 			int x;
+-			for (x = 0; x < 4; x++) {
++			for (x = 0; x < (int)(vc_char_width * (vinfo.v_depth / 8) / 4); x++) {
+ 				uint32_t val = *theChar++, save = val;
+ 				if (attrs & ATTR_BOLD) { /* bold support */
+ 					if (save == 0xFFFF0000) {
+@@ -1527,7 +1518,7 @@
+ 				if (attrs & ATTR_REVERSE) {
+ 					val = ~val;
+ 				}
+-				if (attrs & ATTR_UNDER && i == ISO_CHAR_HEIGHT - 1) {
++				if (attrs & ATTR_UNDER && i == vc_char_height - 1) {
+ 					val = ~val;
+ 				}
+ 
+@@ -1566,14 +1557,14 @@
+ 		theCharPrevious = NULL;
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+-	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 4));
++	    (yy * vc_char_height * vinfo.v_rowbytes) +
++	    (xx * vc_char_width * 4));
+ 
+ 	if (!attrs) {
+-		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
++		for (i = 0; i < vc_char_height; i++) {         /* No attrs ? FLY ! */
+ 			uint32_t *store = where;
+ 			int x;
+-			for (x = 0; x < 8; x++) {
++			for (x = 0; x < (int)(vc_char_width * (vinfo.v_depth / 8) / 4); x++) {
+ 				uint32_t val = *theChar++;
+ 				if (theCharPrevious == NULL || val != *theCharPrevious++) {
+ 					val = (vc_color_back & ~val) | (vc_color_fore & val);
+@@ -1586,10 +1577,10 @@
+ 			where = (uint32_t *)(((unsigned char*)where) + vinfo.v_rowbytes);
+ 		}
+ 	} else {
+-		for (i = 0; i < ISO_CHAR_HEIGHT; i++) { /* a little slower */
++		for (i = 0; i < vc_char_height; i++) { /* a little slower */
+ 			uint32_t *store = where, lastpixel = 0;
+ 			int x;
+-			for (x = 0; x < 8; x++) {
++			for (x = 0; x < (int)(vc_char_width * (vinfo.v_depth / 8) / 4); x++) {
+ 				uint32_t val = *theChar++, save = val;
+ 				if (attrs & ATTR_BOLD) { /* bold support */
+ 					if (lastpixel && !save) {
+@@ -1599,7 +1590,7 @@
+ 				if (attrs & ATTR_REVERSE) {
+ 					val = ~val;
+ 				}
+-				if (attrs & ATTR_UNDER && i == ISO_CHAR_HEIGHT - 1) {
++				if (attrs & ATTR_UNDER && i == vc_char_height - 1) {
+ 					val = ~val;
+ 				}
+ 
+@@ -1669,7 +1660,7 @@
+ 	kfree_data(rendered_font, rendered_font_size);
+ 
+ 	if (newdepth) {
+-		rendered_char_size = ISO_CHAR_HEIGHT * (((newdepth + 7) / 8) * ISO_CHAR_WIDTH);
++		rendered_char_size = vc_char_height * (((newdepth + 7) / 8) * vc_char_width);
+ 		rendered_font_size = (ISO_CHAR_MAX - ISO_CHAR_MIN + 1) * rendered_char_size;
+ 		rendered_font = kalloc_data(rendered_font_size, Z_WAITOK);
+ 	}
+@@ -1710,24 +1701,12 @@
+ 	}
+ 
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+-	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx /** ISO_CHAR_WIDTH*/ * vinfo.v_depth));
+-	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
+-		switch (vinfo.v_depth) {
+-		case 8:
+-			where[0] = ~where[0];
+-			where[1] = ~where[1];
+-			break;
+-		case 16:
+-			for (col = 0; col < 4; col++) {
+-				where[col] = ~where[col];
+-			}
+-			break;
+-		case 32:
+-			for (col = 0; col < 8; col++) {
+-				where[col] = ~where[col];
+-			}
+-			break;
++	    (yy * vc_char_height * vinfo.v_rowbytes) +
++	    (xx /** vc_char_width*/ * vinfo.v_depth));
++	for (line = 0; line < (int)vc_char_height; line++) {
++		const int words = (int)(vc_char_width * (vinfo.v_depth / 8) / 4);
++		for (col = 0; col < words; col++) {
++			where[col] = ~where[col];
+ 		}
+ 		where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
+ 	}
+@@ -1742,7 +1721,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * (vc_char_height >> 2);
+ 	rowline = vinfo.v_rowbytes >> 2;
+ 	rowscanline = vinfo.v_rowscanbytes >> 2;
+ 
+@@ -1753,7 +1732,7 @@
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+-		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		for (line = 0; line < vc_char_height; line++) {
+ 			/*
+ 			 * Only copy what is displayed
+ 			 */
+@@ -1776,7 +1755,7 @@
+ 		return;
+ 	}
+ 
+-	linelongs = vinfo.v_rowbytes * (ISO_CHAR_HEIGHT >> 2);
++	linelongs = vinfo.v_rowbytes * (vc_char_height >> 2);
+ 	rowline = vinfo.v_rowbytes >> 2;
+ 	rowscanline = vinfo.v_rowscanbytes >> 2;
+ 
+@@ -1786,7 +1765,7 @@
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+-		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		for (line = 0; line < vc_char_height; line++) {
+ 			/*
+ 			 * Only copy what is displayed
+ 			 */
+@@ -2784,8 +2763,10 @@
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {
+-	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT;
+-	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH;
++	vc_char_width = ISO_CHAR_WIDTH * vc_text_scale;
++	vc_char_height = ISO_CHAR_HEIGHT * vc_text_scale;
++	vinfo.v_rows = vinfo.v_height / vc_char_height;
++	vinfo.v_columns = vinfo.v_width / vc_char_width;
+ 	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
+ 	vc_uiscale = vinfo.v_scale;
+ 	if (vc_uiscale > kMaxProgressData) {
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/debug.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/debug.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/debug.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/debug.c	2026-12-02 13:08:30
+@@ -62,6 +62,9 @@
+ #include <kdp/kdp_callout.h>
+ #include <kern/cpu_number.h>
+ #include <kern/kalloc.h>
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
+ #include <kern/percpu.h>
+ #include <kern/spl.h>
+ #include <kern/thread.h>
+@@ -1375,6 +1378,9 @@
+ void __attribute__((noinline, optnone))
+ panic_spin_forever(void)
+ {
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_panic_drain();
++#endif
+ 	for (;;) {
+ #if defined(__arm__) || defined(__arm64__)
+ 		/* On arm32, which doesn't have a WFE timeout, this may not return.  But that should be OK on this path. */
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/sched_clutch.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/sched_clutch.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/sched_clutch.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/sched_clutch.c	2026-12-11 09:03:06
+@@ -3026,6 +3026,9 @@
+  * depending on the traverse mode and whether it is the previously running thread.
+  * Always called with the pset lock held.
+  */
++extern bool nt01_sched_pcore_avoid_dequeue(processor_t processor, thread_t thread);
++extern bool nt01_sched_pcore_keep_ui(processor_t processor, thread_t cur_thread, thread_t cand_thread);
++
+ static thread_t
+ sched_clutch_hierarchy_thread_highest(
+ 	sched_clutch_root_t root_clutch,
+@@ -3037,6 +3040,7 @@
+ 	sched_clutch_hierarchy_locked_assert(root_clutch);
+ 
+ 	thread_t highest_thread = NULL;
++	thread_t orig_prev_thread = prev_thread;
+ 	uint64_t current_timestamp = mach_absolute_time();
+ 	bool chose_prev_thread = false;
+ 	sched_clutch_dbg_thread_select_packed_t debug_info = {0};
+@@ -3068,6 +3072,19 @@
+ 		highest_thread = sched_clutch_thread_unbound_lookup(root_clutch, root_bucket, processor, prev_thread);
+ 	}
+ 
++	if (highest_thread != NULL &&
++	    processor != NULL &&
++	    highest_thread != processor->active_thread &&
++	    (nt01_sched_pcore_avoid_dequeue(processor, highest_thread) ||
++	     (orig_prev_thread != NULL &&
++	      nt01_sched_pcore_keep_ui(processor, orig_prev_thread, highest_thread)))) {
++		if (mode == SCHED_CLUTCH_TRAVERSE_CHECK_PREEMPT ||
++		    mode == SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT) {
++			return processor->active_thread;
++		}
++		return NULL;
++	}
++
+ 	if (mode == SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY ||
+ 	    (mode == SCHED_CLUTCH_TRAVERSE_REMOVE_CONSIDER_CURRENT && highest_thread != processor->active_thread)) {
+ 		assert(mode != SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY || highest_thread != processor->active_thread);
+@@ -3445,6 +3462,13 @@
+ 			goto found_thread;
+ 		}
+ 		next_thread = sched_clutch_hierarchy_thread_highest(root_clutch, processor, prev_thread_is_not_processor_bound ? prev_thread : NULL, mode);
++		if (next_thread == NULL && mode == SCHED_CLUTCH_TRAVERSE_REMOVE_HIERARCHY_ONLY) {
++			if (bound_runq->count > 0) {
++				next_thread = run_queue_dequeue(bound_runq, SCHED_HEADQ);
++			} else {
++				return NULL;
++			}
++		}
+ 	} else {
+ 		if (bound_runq->count == 0 ||
+ 		    (prev_thread_is_processor_bound && sched_clutch_pri_greater_than_tiebreak(prev_thread->sched_pri, bound_runq->highq, processor->first_timeslice))) {
+@@ -5564,6 +5588,8 @@
+  * better place where it would prefer to run.
+  * Called on current_processor(), for the current thread, with the pset lock held.
+  */
++extern bool nt01_sched_pcore_avoid(processor_t processor, thread_t thread);
++
+ static bool
+ sched_edge_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason)
+ {
+@@ -5580,6 +5606,9 @@
+ 	 * A migration is only recommended if there's also an idle core available that needn't be avoided.
+ 	 */
+ 	if (reason & AST_QUANTUM) {
++		if (nt01_sched_pcore_avoid(processor, thread)) {
++			return true;
++		}
+ 		if (bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id)) {
+ 			uint64_t non_avoided_idle_primary_map = processor->processor_set->cpu_state_map[PROCESSOR_IDLE] & processor->processor_set->recommended_bitmask & ~processor->processor_set->perfcontrol_cpu_migration_bitmask;
+ 			if (non_avoided_idle_primary_map != 0) {
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/sched_prim.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/sched_prim.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/sched_prim.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/sched_prim.c	2026-12-11 09:26:17
+@@ -447,6 +447,48 @@
+ 
+ #define KTRC KDBG_RELEASE
+ 
++#if __arm64__
++extern uint32_t nt01_cpu_perf_score[16];
++extern uint32_t nt01_cpu_l2_kb[16];
++extern uint64_t nt01_cpu_midr[16];
++extern uint64_t nt01_cpu_mpidr[16];
++#else
++static uint32_t nt01_cpu_perf_score[16];
++static uint32_t nt01_cpu_l2_kb[16];
++static uint64_t nt01_cpu_midr[16];
++static uint64_t nt01_cpu_mpidr[16];
++#endif
++
++struct nt01_pcore_tier_info {
++	uint64_t online_mask;
++	uint64_t prime_mask;
++	uint64_t big_mask;
++	uint64_t mid_mask;
++	uint64_t ui_mask;
++	uint64_t comp_mask;
++	uint64_t other_big_mask;
++	bool     enabled;
++};
++
++enum nt01_sched_tier {
++	NT01_TIER_WORKER = 0,
++	NT01_TIER_OTHER_HIGH,
++	NT01_TIER_FG_UI,
++	NT01_TIER_COMP,
++	NT01_TIER_KERNEL,
++};
++
++static struct nt01_pcore_tier_info nt01_pcore_tiers;
++static uint64_t nt01_pcore_tiers_printed_mask;
++static inline enum nt01_sched_tier nt01_thread_tier(thread_t thread);
++static inline const struct nt01_pcore_tier_info *nt01_get_pcore_tiers(processor_set_t pset);
++static processor_t nt01_pick_idle_non_ui_pcore(processor_set_t pset, processor_t processor);
++cpumap_t nt01_rt_mask_exclude_ui(processor_set_t pset, cpumap_t map);
++bool nt01_sched_pcore_avoid(processor_t processor, thread_t thread);
++bool nt01_sched_pcore_avoid_dequeue(processor_t processor, thread_t thread);
++bool nt01_sched_pcore_keep_ui(processor_t processor, thread_t cur_thread, thread_t cand_thread);
++
++
+ __startup_func
+ static void
+ sched_init(void)
+@@ -2855,7 +2897,18 @@
+ 				/* Will continue running the current thread */
+ 				select_outcome = SELECT_CHOOSE_CURRENT;
+ 				clear_pending_AST_bits(pset, processor, select_outcome);
++				processor_t nt01_cur_wake = PROCESSOR_NULL;
++				sched_ipi_type_t nt01_cur_ipi = SCHED_IPI_NONE;
++				if (!SCHED(processor_queue_empty)(processor)) {
++					nt01_cur_wake = nt01_pick_idle_non_ui_pcore(pset, processor);
++					if (nt01_cur_wake != PROCESSOR_NULL) {
++						nt01_cur_ipi = sched_ipi_action(nt01_cur_wake, NULL, SCHED_IPI_EVENT_REBALANCE);
++					}
++				}
+ 				pset_unlock(pset);
++				if (nt01_cur_wake != PROCESSOR_NULL) {
++					sched_ipi_perform(nt01_cur_wake, nt01_cur_ipi);
++				}
+ 			}
+ 
+ 			KTRC(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_THREAD_SELECT) | DBG_FUNC_END,
+@@ -2870,6 +2923,16 @@
+ 			break;
+ 		}
+ 
++		if (pset->pset_id == 1 && processor->is_recommended &&
++		    !SCHED(processor_queue_empty)(processor)) {
++			/*
++			 * NT01 P-core tiering vetoed runnable thread(s) on this core.
++			 * Break to idle/rebalance instead of spinning in steal_thread ->
++			 * !processor_queue_empty -> continue at splsched().
++			 */
++			break;
++		}
++
+ 		if (SCHED(steal_thread_enabled)(pset)
+ #if CONFIG_SCHED_SMT
+ 		    && (processor->processor_primary == processor)
+@@ -2972,9 +3035,22 @@
+ 
+ 	clear_pending_AST_bits(pset, processor, select_outcome);
+ 
++	processor_t nt01_wake_cpu = PROCESSOR_NULL;
++	sched_ipi_type_t nt01_wake_ipi = SCHED_IPI_NONE;
++	if ((select_outcome == IDLE_NONE || select_outcome == IDLE_SMT_PRIMARY_NOSMT) &&
++	    !SCHED(processor_queue_empty)(processor)) {
++		nt01_wake_cpu = nt01_pick_idle_non_ui_pcore(pset, processor);
++		if (nt01_wake_cpu != PROCESSOR_NULL) {
++			nt01_wake_ipi = sched_ipi_action(nt01_wake_cpu, NULL, SCHED_IPI_EVENT_REBALANCE);
++		}
++	}
++
+ 	/* Invoked with pset locked, returns with pset unlocked */
+ 	processor->next_idle_short = SCHED(processor_balance)(processor, pset);
+ 	/* pset lock is dropped */
++	if (nt01_wake_cpu != PROCESSOR_NULL) {
++		sched_ipi_perform(nt01_wake_cpu, nt01_wake_ipi);
++	}
+ 
+ 	KTRC(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_THREAD_SELECT) | DBG_FUNC_END,
+ 	    (uintptr_t)thread_tid(processor->idle_thread), pset->pending_AST_URGENT_cpu_mask, loop_count, select_outcome);
+@@ -5099,6 +5175,368 @@
+  *	The thread must be locked.  The pset must be locked,
+  *	and the resulting pset is locked on return.
+  */
++
++static inline bool
++nt01_str_starts_with(const char *s, const char *prefix)
++{
++	if (s == NULL || prefix == NULL) {
++		return false;
++	}
++	while (*prefix != '\0') {
++		if (*s++ != *prefix++) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static inline bool
++nt01_str_contains(const char *s, const char *sub)
++{
++	if (s == NULL || sub == NULL || *sub == '\0') {
++		return false;
++	}
++	for (; *s != '\0'; s++) {
++		const char *a = s, *b = sub;
++		while (*b != '\0' && *a == *b) {
++			a++;
++			b++;
++		}
++		if (*b == '\0') {
++			return true;
++		}
++	}
++	return false;
++}
++
++static inline bool
++nt01_is_secondary_fg_proc(task_t task)
++{
++	if (task == TASK_NULL) {
++		return false;
++	}
++	void *bsd = get_bsdtask_info(task);
++	if (bsd == NULL) {
++		return false;
++	}
++	const char *nm = proc_name_address(bsd);
++	if (nm == NULL) {
++		return false;
++	}
++	if (nt01_str_starts_with(nm, "WidgetRenderer") ||
++	    nt01_str_starts_with(nm, "Chrono") ||
++	    nt01_str_contains(nm, "Extension") ||
++	    nt01_str_contains(nm, "Widget") ||
++	    nt01_str_contains(nm, "Poster") ||
++	    nt01_str_contains(nm, "SnapshotService")) {
++		return true;
++	}
++	return false;
++}
++
++static inline enum nt01_sched_tier
++nt01_thread_tier(thread_t thread)
++{
++	int pri = thread->sched_pri;
++	if (pri >= BASEPRI_RTQUEUES) {
++		return NT01_TIER_KERNEL;
++	}
++	if (pri >= 80) {
++		return NT01_TIER_KERNEL;
++	}
++	task_t task = get_threadtask_early(thread);
++	int role = (task != TASK_NULL) ? proc_get_effective_task_policy(task, TASK_POLICY_ROLE) : TASK_UNSPECIFIED;
++	if ((role == TASK_GRAPHICS_SERVER && pri >= 47) || (pri >= 60 && pri < 80)) {
++		return NT01_TIER_COMP;
++	}
++	if (pri >= 47 && pri < 60) {
++		if (role == TASK_FOREGROUND_APPLICATION &&
++		    (thread_get_tag(thread) & THREAD_TAG_MAINTHREAD) != 0 &&
++		    !nt01_is_secondary_fg_proc(task)) {
++			return NT01_TIER_FG_UI;
++		}
++		return NT01_TIER_OTHER_HIGH;
++	}
++	return NT01_TIER_WORKER;
++}
++
++static inline const struct nt01_pcore_tier_info *
++nt01_get_pcore_tiers(processor_set_t pset)
++{
++	uint64_t online = pset->cpu_available_map;
++	if (nt01_pcore_tiers.online_mask == online) {
++		return &nt01_pcore_tiers;
++	}
++
++	struct nt01_pcore_tier_info info;
++	memset(&info, 0, sizeof(info));
++	info.online_mask = online;
++
++	if (online == 0) {
++		nt01_pcore_tiers = info;
++		return &nt01_pcore_tiers;
++	}
++
++	uint32_t ov_prime = 0, ov_big = 0, ov_mid = 0;
++	bool has_ov_prime = PE_parse_boot_argn("nt01-prime-mask", &ov_prime, sizeof(ov_prime));
++	bool has_ov_big = PE_parse_boot_argn("nt01-big-mask", &ov_big, sizeof(ov_big));
++	bool has_ov_mid = PE_parse_boot_argn("nt01-mid-mask", &ov_mid, sizeof(ov_mid));
++
++	if (has_ov_prime && (online & (uint64_t)ov_prime) != 0) {
++		info.prime_mask = online & (uint64_t)ov_prime;
++		info.big_mask = has_ov_big ? (online & (uint64_t)ov_big & ~info.prime_mask)
++		                           : (online & ~info.prime_mask);
++		info.mid_mask = has_ov_mid ? (online & (uint64_t)ov_mid & ~info.prime_mask & ~info.big_mask) : 0ULL;
++	} else {
++		uint32_t max_score = 0;
++		for (int c = lsb_first(online); c >= 0; c = lsb_next(online, c)) {
++			uint32_t sc = nt01_cpu_perf_score[c];
++			if (sc > max_score) {
++				max_score = sc;
++			}
++		}
++		for (int c = lsb_first(online); c >= 0; c = lsb_next(online, c)) {
++			if (nt01_cpu_perf_score[c] == max_score) {
++				info.prime_mask |= (1ULL << c);
++			}
++		}
++		uint64_t rem = online & ~info.prime_mask;
++		if (rem != 0) {
++			uint32_t rem_max = 0, rem_min = UINT32_MAX;
++			for (int c = lsb_first(rem); c >= 0; c = lsb_next(rem, c)) {
++				uint32_t sc = nt01_cpu_perf_score[c];
++				if (sc > rem_max) {
++					rem_max = sc;
++				}
++				if (sc < rem_min) {
++					rem_min = sc;
++				}
++			}
++			if (rem_max > rem_min) {
++				for (int c = lsb_first(rem); c >= 0; c = lsb_next(rem, c)) {
++					if (nt01_cpu_perf_score[c] == rem_max) {
++						info.big_mask |= (1ULL << c);
++					} else {
++						info.mid_mask |= (1ULL << c);
++					}
++				}
++			} else {
++				info.big_mask = rem;
++				info.mid_mask = 0ULL;
++			}
++		}
++	}
++
++	if (__builtin_popcountll(info.prime_mask) == 1 && info.mid_mask == 0 &&
++	    __builtin_popcountll(info.big_mask) >= 4) {
++		uint64_t rem_big = info.big_mask;
++		uint64_t big3 = 0ULL;
++		for (int i = 0; i < 3; i++) {
++			int c = (rem_big != 0ULL) ? (63 - __builtin_clzll(rem_big)) : -1;
++			if (c >= 0) {
++				big3 |= (1ULL << c);
++				rem_big &= ~(1ULL << c);
++			}
++		}
++		if (rem_big != 0) {
++			info.big_mask = big3;
++			info.mid_mask = rem_big;
++		}
++	}
++
++	uint64_t non_prime = info.big_mask | info.mid_mask;
++	if (info.prime_mask != 0 && non_prime != 0) {
++		if (__builtin_popcountll(info.prime_mask) >= 2) {
++			int ui_cpu = 63 - __builtin_clzll(info.prime_mask);
++			int comp_cpu = __builtin_ctzll(info.prime_mask & ~(1ULL << ui_cpu));
++			info.ui_mask = (1ULL << ui_cpu);
++			info.comp_mask = (1ULL << comp_cpu);
++			info.other_big_mask = (info.prime_mask | info.big_mask) & ~(info.ui_mask | info.comp_mask);
++		} else {
++			info.ui_mask = info.prime_mask;
++			int comp_cpu = (info.big_mask != 0) ? (63 - __builtin_clzll(info.big_mask)) : ((info.mid_mask != 0) ? (63 - __builtin_clzll(info.mid_mask)) : -1);
++			info.comp_mask = (comp_cpu >= 0) ? (1ULL << comp_cpu) : 0ULL;
++			info.other_big_mask = info.big_mask & ~info.comp_mask;
++		}
++		info.enabled = (info.ui_mask != 0 && info.comp_mask != 0);
++	}
++
++	nt01_pcore_tiers = info;
++	if (__builtin_popcountll(online) >= 4 && nt01_pcore_tiers_printed_mask != online) {
++		nt01_pcore_tiers_printed_mask = online;
++		printf("NT01_PCORE_TIERS online=0x%llx prime=0x%llx big=0x%llx mid=0x%llx ui=0x%llx comp=0x%llx other=0x%llx\n",
++		    (unsigned long long)info.online_mask,
++		    (unsigned long long)info.prime_mask,
++		    (unsigned long long)info.big_mask,
++		    (unsigned long long)info.mid_mask,
++		    (unsigned long long)info.ui_mask,
++		    (unsigned long long)info.comp_mask,
++		    (unsigned long long)info.other_big_mask);
++		for (int c = lsb_first(online); c >= 0; c = lsb_next(online, c)) {
++			printf("NT01_PCORE_CPU c%d midr=0x%llx mpidr=0x%llx l2=%uK sc=%u\n",
++			    c, (unsigned long long)nt01_cpu_midr[c],
++			    (unsigned long long)nt01_cpu_mpidr[c],
++			    (unsigned)nt01_cpu_l2_kb[c], (unsigned)nt01_cpu_perf_score[c]);
++		}
++	}
++	return &nt01_pcore_tiers;
++}
++
++static inline int
++nt01_pick_from_masks(uint64_t avail, uint64_t m0, uint64_t m1, uint64_t m2, uint64_t m3)
++{
++	uint64_t order[4] = { m0, m1, m2, m3 };
++	for (unsigned i = 0; i < 4; i++) {
++		int c = lsb_first(avail & order[i]);
++		if (c >= 0) {
++			return c;
++		}
++	}
++	return -1;
++}
++
++static inline int
++nt01_find_preemptible(uint64_t preempt_map, uint64_t mask, int pri, bool check_non_ui)
++{
++	uint64_t cand = preempt_map & mask;
++	for (int c = lsb_first(cand); c >= 0; c = lsb_next(cand, c)) {
++		processor_t p = processor_array[c];
++		if (p == PROCESSOR_NULL) {
++			continue;
++		}
++		if (p->current_pri < pri) {
++			return c;
++		}
++		if (check_non_ui && p->current_pri < 60) {
++			thread_t cur = p->active_thread;
++			if (cur != THREAD_NULL && nt01_thread_tier(cur) != NT01_TIER_FG_UI) {
++				return c;
++			}
++		}
++	}
++	return -1;
++}
++
++static inline int
++nt01_pick_pcore(processor_set_t pset, uint64_t idle_map, uint64_t preempt_map, thread_t thread)
++{
++	const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(pset);
++	if (!t->enabled) {
++		return -1;
++	}
++	enum nt01_sched_tier tier = nt01_thread_tier(thread);
++	int pri = thread->sched_pri;
++	int picked = -1;
++
++	switch (tier) {
++	case NT01_TIER_KERNEL: {
++		picked = nt01_pick_from_masks(idle_map, t->other_big_mask, t->mid_mask, t->comp_mask, 0ULL);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->other_big_mask, pri, false);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->mid_mask, pri, false);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->comp_mask, pri, false);
++		if (picked >= 0) return picked;
++		uint64_t non_ui_all = (pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++		    pset->recommended_bitmask & ~t->ui_mask;
++		picked = nt01_find_preemptible(non_ui_all, t->other_big_mask, pri, false);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(non_ui_all, t->mid_mask, pri, false);
++		if (picked >= 0) return picked;
++		return nt01_find_preemptible(non_ui_all, t->comp_mask, pri, false);
++	}
++	case NT01_TIER_COMP: {
++		picked = lsb_first(idle_map & t->comp_mask);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->comp_mask, pri, false);
++		if (picked >= 0) return picked;
++		picked = nt01_pick_from_masks(idle_map, t->other_big_mask, t->mid_mask, 0ULL, 0ULL);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->other_big_mask, pri, false);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->mid_mask, pri, false);
++		if (picked >= 0) return picked;
++		uint64_t non_ui_all = (pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++		    pset->recommended_bitmask & ~t->ui_mask;
++		picked = nt01_find_preemptible(non_ui_all, t->comp_mask, pri, false);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(non_ui_all, t->other_big_mask, pri, false);
++		if (picked >= 0) return picked;
++		return nt01_find_preemptible(non_ui_all, t->mid_mask, pri, false);
++	}
++	case NT01_TIER_FG_UI: {
++		picked = lsb_first(idle_map & t->ui_mask);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->ui_mask, pri, true);
++		if (picked >= 0) return picked;
++		uint64_t ui_all_active = (pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++		    pset->recommended_bitmask & t->ui_mask;
++		picked = nt01_find_preemptible(ui_all_active, t->ui_mask, pri, true);
++		if (picked >= 0) return picked;
++		picked = lsb_first(idle_map & t->other_big_mask);
++		if (picked >= 0) return picked;
++		picked = nt01_find_preemptible(preempt_map, t->other_big_mask, pri, true);
++		if (picked >= 0) return picked;
++		return nt01_pick_from_masks(idle_map, t->comp_mask, t->mid_mask, 0ULL, 0ULL);
++	}
++	case NT01_TIER_OTHER_HIGH:
++		return nt01_pick_from_masks(idle_map, t->other_big_mask, t->mid_mask, t->comp_mask, t->ui_mask);
++	case NT01_TIER_WORKER:
++	default:
++		return nt01_pick_from_masks(idle_map, t->mid_mask, t->other_big_mask, t->comp_mask, t->ui_mask);
++	}
++}
++
++static processor_t
++nt01_pick_idle_non_ui_pcore(processor_set_t pset, processor_t processor)
++{
++	if (pset == PROCESSOR_SET_NULL || pset->pset_id != 1 || processor == PROCESSOR_NULL) {
++		return PROCESSOR_NULL;
++	}
++	const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(pset);
++	if (!t->enabled) {
++		return PROCESSOR_NULL;
++	}
++	if (((1ULL << processor->cpu_id) & t->ui_mask) == 0ULL) {
++		uint64_t ui_busy = (pset->cpu_state_map[PROCESSOR_DISPATCHING] |
++		    pset->pending_AST_URGENT_cpu_mask |
++		    pset->pending_AST_PREEMPT_cpu_mask) &
++		    pset->recommended_bitmask & t->ui_mask;
++		if (ui_busy != 0ULL) {
++			return PROCESSOR_NULL;
++		}
++		uint64_t ui_idle = pset->cpu_state_map[PROCESSOR_IDLE] &
++		    pset->recommended_bitmask & t->ui_mask;
++		int ucpu = lsb_first(ui_idle);
++		return (ucpu >= 0) ? processor_array[ucpu] : PROCESSOR_NULL;
++	}
++	uint64_t non_ui_busy = (pset->cpu_state_map[PROCESSOR_DISPATCHING] |
++	    pset->pending_AST_URGENT_cpu_mask |
++	    pset->pending_AST_PREEMPT_cpu_mask) &
++	    pset->recommended_bitmask & ~t->ui_mask;
++	if (non_ui_busy != 0ULL) {
++		return PROCESSOR_NULL;
++	}
++	uint64_t non_ui_idle = pset->cpu_state_map[PROCESSOR_IDLE] &
++	    pset->recommended_bitmask & ~t->ui_mask;
++	int wcpu = nt01_pick_from_masks(non_ui_idle,
++	    t->other_big_mask, t->mid_mask, t->comp_mask, 0ULL);
++	return (wcpu >= 0) ? processor_array[wcpu] : PROCESSOR_NULL;
++}
++
++cpumap_t
++nt01_rt_mask_exclude_ui(processor_set_t pset, cpumap_t map)
++{
++	if (pset != PROCESSOR_SET_NULL && pset->pset_id == 1) {
++		const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(pset);
++		if (t->enabled && (map & ~t->ui_mask) != 0) {
++			return map & ~t->ui_mask;
++		}
++	}
++	return map;
++}
++
+ processor_t
+ choose_processor(
+ 	processor_set_t         starting_pset,
+@@ -5140,6 +5578,30 @@
+ 				 */
+ 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
+ 					uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
++					if (pset->pset_id == 1 && thread->sched_pri < BASEPRI_RTQUEUES) {
++						uint64_t preempt_map = ((pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++						    pset->recommended_bitmask &
++						    ~pset->pending_AST_URGENT_cpu_mask);
++						const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(pset);
++						if (t->enabled) {
++							enum nt01_sched_tier tier = nt01_thread_tier(thread);
++							uint64_t cid_bit = (1ULL << processor->cpu_id);
++							int pri = thread->sched_pri;
++							if (tier == NT01_TIER_COMP) {
++								if (cid_bit & t->comp_mask) return processor;
++								if ((idle_map & t->comp_mask) != 0 || nt01_find_preemptible(preempt_map, t->comp_mask, pri, false) >= 0) { processor = PROCESSOR_NULL; break; }
++							} else if (tier == NT01_TIER_FG_UI) {
++								if (cid_bit & t->ui_mask) return processor;
++								uint64_t ui_all_active = (pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) & pset->recommended_bitmask & t->ui_mask;
++								if ((idle_map & t->ui_mask) != 0 || nt01_find_preemptible(preempt_map, t->ui_mask, pri, true) >= 0 || nt01_find_preemptible(ui_all_active, t->ui_mask, pri, true) >= 0) { processor = PROCESSOR_NULL; break; }
++							} else if (tier == NT01_TIER_KERNEL) {
++								if ((cid_bit & t->ui_mask) != 0 && (t->other_big_mask | t->mid_mask | t->comp_mask) != 0) { processor = PROCESSOR_NULL; break; }
++								if ((cid_bit & t->comp_mask) != 0 && (idle_map & (t->other_big_mask | t->mid_mask)) != 0) { processor = PROCESSOR_NULL; break; }
++							} else {
++								if ((cid_bit & (t->ui_mask | t->comp_mask)) != 0 && (idle_map & (t->other_big_mask | t->mid_mask)) != 0) { processor = PROCESSOR_NULL; break; }
++							}
++						}
++					}
+ 					uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
+ 					/*
+ 					 * If the rotation bitmask to force a migration is set for this core and there's an idle core that
+@@ -5213,6 +5675,22 @@
+ 		 * Choose an idle processor, in pset traversal order
+ 		 */
+ 		uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
++		if (pset->pset_id == 1 && thread->sched_pri < BASEPRI_RTQUEUES) {
++			uint64_t preempt_map = ((pset->cpu_state_map[PROCESSOR_RUNNING] | pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++			    pset->recommended_bitmask &
++			    ~pset->pending_AST_URGENT_cpu_mask);
++			int picked = nt01_pick_pcore(pset, idle_map, preempt_map, thread);
++			if (picked >= 0) {
++				return processor_array[picked];
++			}
++			const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(pset);
++			if (t->enabled && (pset->recommended_bitmask & ~t->ui_mask) != 0ULL) {
++				enum nt01_sched_tier tier = nt01_thread_tier(thread);
++				if (tier == NT01_TIER_KERNEL || tier == NT01_TIER_COMP) {
++					idle_map &= ~t->ui_mask;
++				}
++			}
++		}
+ 		uint64_t preferred_idle_map = idle_map & pset->perfcontrol_cpu_preferred_bitmask;
+ 
+ 		/* there shouldn't be a pending AST if the processor is idle */
+@@ -6113,6 +6591,191 @@
+  * Returns the thread that was pulled or THREAD_NULL if no thread could be pulled.
+  * This may be different than the thread that was passed in.
+  */
++
++bool
++nt01_sched_pcore_avoid(processor_t processor, thread_t thread)
++{
++	if (processor == PROCESSOR_NULL || thread == THREAD_NULL ||
++	    thread->bound_processor == processor ||
++	    thread->sched_pri >= BASEPRI_RTQUEUES) {
++		return false;
++	}
++	processor_set_t cur_pset = processor->processor_set;
++	if (cur_pset == PROCESSOR_SET_NULL || cur_pset->pset_id != 1) {
++		return false;
++	}
++	const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(cur_pset);
++	if (!t->enabled) {
++		return false;
++	}
++	enum nt01_sched_tier tier = nt01_thread_tier(thread);
++	uint64_t cid_bit = (1ULL << processor->cpu_id);
++	uint64_t idle_map = (cur_pset->cpu_state_map[PROCESSOR_IDLE] & cur_pset->recommended_bitmask);
++	uint64_t preempt_map = ((cur_pset->cpu_state_map[PROCESSOR_RUNNING] | cur_pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++	    cur_pset->recommended_bitmask & ~cur_pset->pending_AST_URGENT_cpu_mask);
++
++	if (tier == NT01_TIER_KERNEL || tier == NT01_TIER_COMP) {
++		if ((cid_bit & t->ui_mask) != 0ULL &&
++		    ((cur_pset->recommended_bitmask & ~t->ui_mask) != 0ULL)) {
++			return true;
++		}
++		if (tier == NT01_TIER_COMP && !(cid_bit & t->comp_mask) &&
++		    ((idle_map & t->comp_mask) != 0 || nt01_find_preemptible(preempt_map, t->comp_mask, thread->sched_pri, false) >= 0)) {
++			return true;
++		}
++		return false;
++	}
++	if (tier == NT01_TIER_FG_UI) {
++		if (cid_bit & t->ui_mask) {
++			return false;
++		}
++		uint64_t ui_all_active = (cur_pset->cpu_state_map[PROCESSOR_RUNNING] | cur_pset->cpu_state_map[PROCESSOR_DISPATCHING]) &
++		    cur_pset->recommended_bitmask & t->ui_mask;
++		if ((idle_map & t->ui_mask) != 0 ||
++		    nt01_find_preemptible(preempt_map, t->ui_mask, thread->sched_pri, true) >= 0 ||
++		    nt01_find_preemptible(ui_all_active, t->ui_mask, thread->sched_pri, true) >= 0) {
++			return true;
++		}
++		if ((cid_bit & t->mid_mask) != 0 &&
++		    ((idle_map & t->other_big_mask) != 0 ||
++		     nt01_find_preemptible(preempt_map, t->other_big_mask, thread->sched_pri, true) >= 0)) {
++			return true;
++		}
++		return false;
++	}
++	if ((cid_bit & (t->ui_mask | t->comp_mask)) != 0 &&
++	    (idle_map & (t->other_big_mask | t->mid_mask)) != 0) {
++		return true;
++	}
++	return false;
++}
++
++bool
++nt01_sched_pcore_avoid_dequeue(processor_t processor, thread_t thread)
++{
++	if (processor == PROCESSOR_NULL || thread == THREAD_NULL ||
++	    processor->state == PROCESSOR_OFF_LINE ||
++	    processor->state == PROCESSOR_PENDING_OFFLINE) {
++		return false;
++	}
++	processor_set_t cur_pset = processor->processor_set;
++	if (cur_pset == PROCESSOR_SET_NULL || cur_pset->pset_id != 1 ||
++	    cur_pset->online_processor_count <= 1 ||
++	    thread->sched_pri >= BASEPRI_RTQUEUES ||
++	    thread->bound_processor != PROCESSOR_NULL) {
++		return false;
++	}
++	const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(cur_pset);
++	if (!t->enabled) {
++		return false;
++	}
++	uint64_t cid_bit = (1ULL << processor->cpu_id);
++	uint64_t disp_map = cur_pset->cpu_state_map[PROCESSOR_DISPATCHING] & cur_pset->recommended_bitmask;
++	if (cid_bit & t->ui_mask) {
++		enum nt01_sched_tier tier = nt01_thread_tier(thread);
++		uint64_t non_ui_ready = (cur_pset->cpu_state_map[PROCESSOR_DISPATCHING] |
++		    cur_pset->cpu_state_map[PROCESSOR_IDLE] |
++		    cur_pset->pending_AST_URGENT_cpu_mask |
++		    cur_pset->pending_AST_PREEMPT_cpu_mask) &
++		    cur_pset->recommended_bitmask & ~t->ui_mask;
++		if ((tier == NT01_TIER_KERNEL || tier == NT01_TIER_COMP) && non_ui_ready != 0ULL) {
++			return true;
++		}
++		return false;
++	}
++	if (((disp_map | (cur_pset->pending_AST_URGENT_cpu_mask & cur_pset->recommended_bitmask)) & t->ui_mask) == 0ULL) {
++		return false;
++	}
++	return (nt01_thread_tier(thread) == NT01_TIER_FG_UI);
++}
++
++bool
++nt01_sched_pcore_keep_ui(processor_t processor, thread_t cur_thread, thread_t cand_thread)
++{
++	if (processor == PROCESSOR_NULL || cur_thread == THREAD_NULL || cand_thread == THREAD_NULL ||
++	    processor->state == PROCESSOR_OFF_LINE ||
++	    processor->state == PROCESSOR_PENDING_OFFLINE) {
++		return false;
++	}
++	processor_set_t cur_pset = processor->processor_set;
++	if (cur_pset == PROCESSOR_SET_NULL || cur_pset->pset_id != 1 ||
++	    cand_thread->sched_pri >= BASEPRI_RTQUEUES ||
++	    cand_thread->bound_processor != PROCESSOR_NULL) {
++		return false;
++	}
++	const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(cur_pset);
++	if (!t->enabled) {
++		return false;
++	}
++	uint64_t cid_bit = (1ULL << processor->cpu_id);
++	if ((cid_bit & t->ui_mask) == 0ULL) {
++		return false;
++	}
++	if ((cur_pset->recommended_bitmask & ~t->ui_mask) == 0ULL) {
++		return false;
++	}
++	return (nt01_thread_tier(cur_thread) == NT01_TIER_FG_UI &&
++	    nt01_thread_tier(cand_thread) != NT01_TIER_FG_UI);
++}
++
++static inline bool
++nt01_handoff_allowed(thread_t thread, processor_t processor)
++{
++	if (processor == PROCESSOR_NULL || processor->processor_set == PROCESSOR_SET_NULL ||
++	    processor->processor_set->pset_id != 1) {
++		return true;
++	}
++	const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(processor->processor_set);
++	if (!t->enabled) {
++		return true;
++	}
++	if (thread->sched_pri >= BASEPRI_RTQUEUES) {
++		if (((1ULL << processor->cpu_id) & t->ui_mask) != 0 &&
++		    thread->bound_processor != processor) {
++			uint64_t other_map = processor->processor_set->recommended_bitmask & ~t->ui_mask;
++			for (int c = lsb_first(other_map); c >= 0; c = lsb_next(other_map, c)) {
++				processor_t op = processor_array[c];
++				if (op != PROCESSOR_NULL &&
++				    (op->state == PROCESSOR_IDLE || op->current_pri < BASEPRI_RTQUEUES)) {
++					return false;
++				}
++			}
++		}
++		return true;
++	}
++	enum nt01_sched_tier tier = nt01_thread_tier(thread);
++	uint64_t cid_bit = (1ULL << processor->cpu_id);
++	int pri = thread->sched_pri;
++	if ((cid_bit & t->ui_mask) != 0ULL && tier != NT01_TIER_FG_UI &&
++	    thread->bound_processor != processor &&
++	    (processor->processor_set->recommended_bitmask & ~t->ui_mask) != 0ULL) {
++		return false;
++	}
++	if (tier == NT01_TIER_COMP && !(cid_bit & t->comp_mask)) {
++		for (int c = lsb_first(t->comp_mask); c >= 0; c = lsb_next(t->comp_mask, c)) {
++			processor_t p = processor_array[c];
++			if (p != PROCESSOR_NULL && (p->state == PROCESSOR_IDLE || p->current_pri < pri)) {
++				return false;
++			}
++		}
++	} else if (tier == NT01_TIER_FG_UI && !(cid_bit & t->ui_mask)) {
++		for (int c = lsb_first(t->ui_mask); c >= 0; c = lsb_next(t->ui_mask, c)) {
++			processor_t p = processor_array[c];
++			if (p != PROCESSOR_NULL &&
++			    (p->state == PROCESSOR_IDLE || p->current_pri < pri ||
++			     (p->current_pri < 60 && p->active_thread != THREAD_NULL &&
++			      nt01_thread_tier(p->active_thread) != NT01_TIER_FG_UI))) {
++				return false;
++			}
++		}
++	} else if (tier != NT01_TIER_COMP && tier != NT01_TIER_FG_UI &&
++	    (cid_bit & (t->ui_mask | t->comp_mask)) != 0 &&
++	    thread->bound_processor != processor) {
++		return false;
++	}
++	return true;
++}
++
+ thread_t
+ thread_run_queue_remove_for_handoff(thread_t thread)
+ {
+@@ -6139,6 +6802,7 @@
+ 	    && ((thread->th_bound_pset_id == THREAD_BOUND_PSET_NONE) ||
+ 	    processor->processor_set->pset_id == thread->th_bound_pset_id)
+ #endif /* __AMP__ */
++	    && nt01_handoff_allowed(thread, processor)
+ 	    ) {
+ 		if (thread_run_queue_remove(thread)) {
+ 			pulled_thread = thread;
+@@ -6189,6 +6853,7 @@
+ 		    && ((thread->th_bound_pset_id == THREAD_BOUND_PSET_NONE) ||
+ 		    processor->processor_set->pset_id == thread->th_bound_pset_id)
+ #endif /* __AMP__ */
++		    && nt01_handoff_allowed(thread, processor)
+ 		    ) {
+ 			pulled_thread = thread;
+ 		} else {
+@@ -9542,9 +10207,22 @@
+ 		ok_to_run_realtime_thread = (sched_allow_rt_smt && all_available_primaries_are_running_realtime_threads(pset, as_backup));
+ 	}
+ #else /* CONFIG_SCHED_SMT */
+-	(void)pset;
+-	(void)processor;
+ 	(void)as_backup;
++	if (pset->pset_id == 1) {
++		const struct nt01_pcore_tier_info *t = nt01_get_pcore_tiers(pset);
++		if (t->enabled && ((1ULL << processor->cpu_id) & t->ui_mask) != 0 &&
++		    !bit_test(pset->rt_pending_spill_cpu_mask, processor->cpu_id)) {
++			uint64_t other_map = pset->recommended_bitmask & ~t->ui_mask;
++			for (int c = lsb_first(other_map); c >= 0; c = lsb_next(other_map, c)) {
++				processor_t op = processor_array[c];
++				if (op != PROCESSOR_NULL &&
++				    (op->state == PROCESSOR_IDLE || op->current_pri < BASEPRI_RTQUEUES)) {
++					ok_to_run_realtime_thread = false;
++					break;
++				}
++			}
++		}
++	}
+ #endif /* CONFIG_SCHED_SMT */
+ 	return ok_to_run_realtime_thread;
+ }
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/sched_rt.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/sched_rt.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/sched_rt.c	2026-12-03 16:19:54
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/sched_rt.c	2026-12-11 08:14:00
+@@ -457,6 +457,8 @@
+  * Called with thread and starting_pset locked. The returned processor's pset is
+  * locked on return.
+  */
++extern cpumap_t nt01_rt_mask_exclude_ui(processor_set_t pset, cpumap_t map);
++
+ processor_t
+ sched_rt_choose_processor(
+ 	const processor_set_t starting_pset,
+@@ -546,7 +548,7 @@
+ 		/* Choose an arbitrary available and recommended processor from the pset.
+ 		 * It won't get preempted anyways, since this thread has a later
+ 		 * deadline. */
+-		int processor_id = lsb_first(pset_available_cpumap(pset));
++		int processor_id = lsb_first(nt01_rt_mask_exclude_ui(pset, pset_available_cpumap(pset)));
+ 
+ 		/* starting_pset had available, recommended processors coming into
+ 		 * rt_choose_processor(), but that might have changed after dropping the
+@@ -1084,6 +1086,7 @@
+ 	if (skip_spills) {
+ 		cpu_map &= ~pset->rt_pending_spill_cpu_mask;
+ 	}
++	cpu_map = nt01_rt_mask_exclude_ui(pset, cpu_map);
+ 
+ 	int rotid = lsb_first(cpu_map);
+ 	if (rotid >= 0) {
+@@ -1098,7 +1101,7 @@
+ 	 */
+ 	cpumap_t non_realtime_map = pset_available_cpumap(pset) & ~pset->realtime_map;
+ 	if (bit_count(non_realtime_map) > rt_runq_count(pset)) {
+-		cpu_map = non_realtime_map;
++		cpu_map = nt01_rt_mask_exclude_ui(pset, non_realtime_map);
+ 		assert(cpu_map != 0);
+ 		int cpuid = bit_first(cpu_map);
+ 		assert(cpuid >= 0);
+@@ -1129,6 +1132,7 @@
+ 	if (skip_spills) {
+ 		cpu_map &= ~pset->rt_pending_spill_cpu_mask;
+ 	}
++	cpu_map = nt01_rt_mask_exclude_ui(pset, cpu_map);
+ 
+ 	for (int cpuid = bit_first(cpu_map); cpuid >= 0; cpuid = bit_next(cpu_map, cpuid)) {
+ 		processor_t processor = processor_array[cpuid];
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/startup.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/startup.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/startup.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/startup.c	2026-12-11 08:56:20
+@@ -529,6 +529,8 @@
+  * the guard-tag page, with separate commit words for the two milestones.
+  */
+ static volatile uint32_t *nt01_a3_ramcon;
++static volatile uint32_t *nt01_uiw1_ramcon;
++static uint32_t nt01_uiw1_snaps[2];
+ // One 32-byte slot per event. Call sites only report already-computed values.
+ static uint64_t nt01_pid1_bootstrap_tid;
+ uint64_t nt01_pid1_watch;
+@@ -741,6 +743,187 @@
+     __atomic_store_n(&nt01_pid1_watch,tid,__ATOMIC_RELEASE);
+   }
+ }
++void nt01_desktop_event(unsigned slot, uint32_t pid, uint32_t ppid, const char *name);
++__attribute__((minsize,noinline)) void
++nt01_desktop_event(unsigned slot, uint32_t pid, uint32_t ppid, const char *name)
++{
++	(void)name;
++	if (!nt01_a3_ramcon || !nt01_uiw1_ramcon || pid == 0) {
++		return;
++	}
++	unsigned idx;
++	unsigned off_words;
++	if (slot == 5) {
++		idx = 0;
++		off_words = 0x580u / sizeof(uint32_t);
++	} else if (slot == 6) {
++		idx = 1;
++		off_words = 0x6a0u / sizeof(uint32_t);
++	} else {
++		return;
++	}
++	uint32_t tag = nt01_a3_ramcon[0x1f0u / sizeof(uint32_t)];
++	if (!tag) {
++		return;
++	}
++	uint64_t ticks = mach_absolute_time();
++	uint32_t snaps = __atomic_add_fetch(&nt01_uiw1_snaps[idx], 1u, __ATOMIC_RELAXED);
++	volatile uint32_t *w = nt01_uiw1_ramcon + off_words;
++	w[0] = 0;
++	__asm__ volatile("dsb sy" ::: "memory");
++	w[1] = tag;
++	w[2] = ~tag;
++	w[3] = snaps;
++	w[4] = (uint32_t)ticks;
++	w[5] = (uint32_t)(ticks >> 32);
++	w[6] = pid;
++	w[7] = ppid;
++	w[8] = 1u;
++	__asm__ volatile("dsb sy" ::: "memory");
++	w[0] = 0x55495731u;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++void nt01_g1_gmu_bringup(void);
++__attribute__((minsize,noinline)) void
++nt01_g1_gmu_bringup(void)
++{
++	extern void *IOMallocZero(vm_size_t);
++	extern void IOFree(void *, vm_size_t);
++	extern void nt01_active_and_levels(uint32_t *, uint32_t *);
++	extern void nt01_arm_gpu_trace(volatile uint32_t *);
++	extern void nt01_arm_cold_cx(uint32_t, const uint32_t *, volatile uint32_t *);
++	extern void nt01_gpu_cx_test(uint32_t, uint32_t *);
++	extern unsigned nt01_seq_readback(uint32_t *, unsigned);
++	extern bool nt01_get_core_trace(uint32_t *, unsigned);
++	extern unsigned nt01_get_gfx_owner_evidence(uint32_t *, unsigned);
++	extern void nt01_gfx_walk_words(uint32_t *);
++	extern unsigned nt01_gmu_route_snapshot(uint32_t *, unsigned);
++	extern void nt01_gmu_arc_report(unsigned);
++
++	uint32_t *buf = (uint32_t *)IOMallocZero(512u * sizeof(uint32_t));
++	if (!buf) {
++		printf("NT01_G1_GMU oom\n");
++		return;
++	}
++	uint32_t *active = buf;        /* 21 */
++	uint32_t *levels = buf + 24;   /* 36 */
++	uint32_t *claims = buf + 64;   /* 196 */
++	uint32_t *seq    = buf + 260;  /* 57 */
++	uint32_t *core   = buf + 320;  /* 64 */
++	uint32_t *owner  = buf + 384;  /* 24 */
++	uint32_t *leaves = buf + 408;  /* 12 */
++	uint32_t *routes = buf + 420;  /* 10 */
++
++	uint32_t tag = nt01_a3_ramcon ? nt01_a3_ramcon[0x1f0u / sizeof(uint32_t)] : 0;
++	unsigned rcnt = nt01_gmu_route_snapshot(routes, 10);
++	volatile uint32_t *ab = nt01_uiw1_ramcon ? (nt01_uiw1_ramcon + 0xd00u / sizeof(uint32_t)) : NULL;
++	volatile uint32_t *inside = nt01_uiw1_ramcon ? (nt01_uiw1_ramcon + 0xe00u / sizeof(uint32_t)) : NULL;
++	volatile uint32_t *mc = nt01_uiw1_ramcon ? (nt01_uiw1_ramcon + 0xf60u / sizeof(uint32_t)) : NULL;
++	bool dpa_ready = (tag && ab && ab[0] == 0x44504131u && ab[1] == tag && ab[2] == ~tag);
++
++	printf("NT01_G1_GMU pre: tag=0x%x r=%u m=0x%x s=%u/%u/%u dpa=%d ab0=0x%x r0=%u/%u r2=%u/%u\n",
++	    tag, rcnt, routes[0], routes[1], routes[4], routes[7],
++	    dpa_ready ? 1 : 0, ab ? ab[0] : 0, ab ? ab[8] : 0, ab ? ab[20] : 0,
++	    ab ? ab[46] : 0, ab ? ab[58] : 0);
++	nt01_gmu_arc_report(1);
++	if (!tag || !ab || !inside || !mc) {
++		IOFree(buf, 512u * sizeof(uint32_t));
++		return;
++	}
++	nt01_active_and_levels(active, levels);
++
++	mc[0] = 0; inside[0] = 0;
++	__asm__ volatile("dsb sy" ::: "memory");
++	for (unsigned j = 0; j < 68; ++j) inside[j] = 0;
++	inside[1] = tag; inside[2] = ~tag; inside[3] = 1;
++	__asm__ volatile("dsb sy" ::: "memory");
++	nt01_arm_gpu_trace(inside);
++	mc[1] = tag; mc[2] = ~tag; mc[3] = 2;
++	__asm__ volatile("dsb sy" ::: "memory");
++	if (!dpa_ready) {
++		ab[0] = 0;
++		__asm__ volatile("dsb sy" ::: "memory");
++		for (unsigned j = 0; j < 64; ++j) ab[j] = 0;
++		ab[1] = tag; ab[2] = ~tag; ab[3] = 1;
++		__asm__ volatile("dsb sy" ::: "memory");
++		ab[0] = 0x44504131u;
++		nt01_arm_cold_cx(tag, active, ab);
++	}
++
++	printf("NT01_G1_GMU call a0=0x%x dpa=%d\n", active[0], dpa_ready ? 1 : 0);
++	nt01_gpu_cx_test(tag, claims);
++
++	unsigned seqn = nt01_seq_readback(seq, 57);
++	printf("NT01_G1_GMU hs0..15(%u): %x %x %x %x %x %x %x %x | %x %x %x %x %x %x %x %x\n",
++	    seqn, seq[0], seq[1], seq[2], seq[3], seq[4], seq[5], seq[6], seq[7],
++	    seq[8], seq[9], seq[10], seq[11], seq[12], seq[13], seq[14], seq[15]);
++	printf("NT01_G1_GMU hs44..56: %x %x %x %x %x %x %x %x %x %x %x %x %x\n",
++	    seq[44], seq[45], seq[46], seq[47], seq[48], seq[49], seq[50], seq[51],
++	    seq[52], seq[53], seq[54], seq[55], seq[56]);
++	if (!dpa_ready && seqn == 57) {
++		ab[0] = 0; __asm__ volatile("dsb sy" ::: "memory");
++		ab[1] = tag; ab[2] = ~tag; ab[3] = 1;
++		for (unsigned j = 0; j < 57; ++j) ab[4 + j] = seq[j];
++		__asm__ volatile("dsb sy" ::: "memory");
++		ab[0] = 0x50575231u;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++
++	static const uint8_t clkIdx[23] = {0,17,13,14,7,8,9,10,11,18,32,41,42,43,44,45,46,47,48,49,50,51,52};
++	static const uint8_t mapIdx[9] = {36,61,56,30,27,51,60,63,49};
++	for (unsigned j = 0; j < 23; ++j) inside[4 + j] = claims[100 + clkIdx[j]];
++	for (unsigned j = 0; j < 9; ++j) inside[27 + j] = claims[36 + mapIdx[j]];
++	for (unsigned j = 0; j < 32; ++j) inside[36 + j] = claims[164 + j];
++	__asm__ volatile("dsb sy" ::: "memory");
++	inside[0] = 0x47535431u; /* GST1 */
++	__asm__ volatile("dsb sy" ::: "memory");
++
++	printf("NT01_G1_GMU post: f=0x%x rc=0x%x/0x%x l=%u rel=0x%x c20=%u rc21=0x%x o=%u/%u/%u\n",
++	    claims[0], claims[13], claims[14], claims[15], claims[17], claims[20], claims[21], claims[35], claims[36], claims[37]);
++	printf("NT01_G1_GMU mx: st=%u ac=0x%x/0x%x rl=0x%x/0x%x cyc=%u/0x%x/0x%x\n",
++	    claims[100], claims[103], claims[104], claims[107], claims[108], claims[117], claims[113], claims[114]);
++	printf("NT01_G1_GMU tcm0..15: %x %x %x %x %x %x %x %x | %x %x %x %x %x %x %x %x\n",
++	    claims[164], claims[165], claims[166], claims[167], claims[168], claims[169], claims[170], claims[171],
++	    claims[172], claims[173], claims[174], claims[175], claims[176], claims[177], claims[178], claims[179]);
++	printf("NT01_G1_GMU tcm16..31: %x %x %x %x %x %x %x %x | %x %x %x %x %x %x %x %x\n",
++	    claims[180], claims[181], claims[182], claims[183], claims[184], claims[185], claims[186], claims[187],
++	    claims[188], claims[189], claims[190], claims[191], claims[192], claims[193], claims[194], claims[195]);
++	printf("NT01_G1_GMU map: %x %x %x %x %x %x %x %x %x mc=%x/%x/%x/%x/%x\n",
++	    claims[36], claims[37], claims[38], claims[39], claims[40], claims[41], claims[42], claims[43], claims[44],
++	    mc[0], mc[3], mc[4], mc[5], mc[6]);
++	if (nt01_get_core_trace(core, 64)) {
++		printf("NT01_G1_GMU core: %x %x %x %x | k=%x/%x ack=%u rep=%u stop=%u c44=%u\n",
++		    core[0], core[1], core[2], core[3], core[38], core[39],
++		    core[61], core[62], core[63], core[44]);
++	}
++	printf("NT01_G1_GMU spm: mc=%x %x %x %x %x %x %x %x | %x %x %x %x\n",
++	    mc[0], mc[4], mc[5], mc[6], mc[7], mc[8], mc[9], mc[10],
++	    mc[11], mc[12], mc[13], mc[14]);
++	if (nt01_get_gfx_owner_evidence(owner, 24) == 24) {
++		nt01_gfx_walk_words(leaves);
++		printf("NT01_G1_GMU own: %x %x %x %x %x %x lf=%x\n",
++		    owner[0], owner[1], owner[2], owner[3], owner[4], owner[5], leaves[0]);
++	}
++	nt01_gmu_arc_report(2);
++	IOFree(buf, 512u * sizeof(uint32_t));
++
++	extern volatile uint32_t native_legacy_swapstat[16];
++	extern volatile uint32_t native_legacy_vsync_count;
++	for (unsigned r = 0; r < 3; r++) {
++		printf("NT01_DISP_STAT r=%u cpus=%u vsync=%u sw=%u/%u/%u/%u\n",
++		    r, (unsigned)machine_info.physical_cpu, native_legacy_vsync_count,
++		    native_legacy_swapstat[0], native_legacy_swapstat[7],
++		    native_legacy_swapstat[9], native_legacy_swapstat[11]);
++		uint64_t dl;
++		clock_interval_to_deadline(35000, NSEC_PER_MSEC, &dl);
++		if (assert_wait_deadline((event_t)&nt01_uiw1_ramcon, THREAD_UNINT, dl) == THREAD_WAITING) {
++			thread_block(THREAD_CONTINUE_NULL);
++		}
++	}
++}
++
++
+ void nt01_pid1_user_event(uint64_t tid, uint32_t detail, uint64_t pc, int svc)
+ {
+   if (!tid || tid!=__atomic_load_n(&nt01_pid1_watch,__ATOMIC_ACQUIRE)) return;
+@@ -882,6 +1065,14 @@
+ 	code_signing_config_t cs_config;
+ 
+ 	nt01_a3_ramcon = (volatile uint32_t *)ml_io_map_wcomb(0xD7F80000ULL, 0x1000);
++	nt01_uiw1_ramcon = (volatile uint32_t *)ml_io_map_wcomb(0xD7FB2000ULL, 0x1000);
++	{
++		extern void nt01_set_panic_ram(volatile uint32_t *, uint32_t) __attribute__((weak_import));
++		if (&nt01_set_panic_ram && nt01_a3_ramcon && nt01_uiw1_ramcon) {
++			nt01_set_panic_ram(nt01_uiw1_ramcon + 0x200 / sizeof(uint32_t),
++			    nt01_a3_ramcon[0x1f0 / sizeof(uint32_t)]);
++		}
++	}
+ 	nt01_a3_checkpoint(0xf00, 0x41334b42); /* A3KB */
+ 
+ 	printf("%s\n", version); /* log kernel version */
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/zalloc_internal.h /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/zalloc_internal.h
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/kern/zalloc_internal.h	2026-12-03 16:19:54
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/kern/zalloc_internal.h	2026-12-11 08:09:58
+@@ -77,7 +77,7 @@
+  * Disable zalloc zero validation under kasan as it is
+  * double-duty with what kasan already does.
+  */
+-#if KASAN
++#if 1 /* NT01: zero-check stripped for perf */
+ #define ZALLOC_ENABLE_ZERO_CHECK        0
+ #else
+ #define ZALLOC_ENABLE_ZERO_CHECK        1
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/tests/ktest_internal.h /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/tests/ktest_internal.h
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/osfmk/tests/ktest_internal.h	2026-12-03 16:19:54
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/osfmk/tests/ktest_internal.h	2026-12-11 08:27:34
+@@ -35,8 +35,8 @@
+ #define KTEST_VERSION 1
+ #define KTEST_VERSION_STR T_TOSTRING(KTEST_VERSION)
+ 
+-#define KTEST_MAXLEN 1024
+-#define KTEST_MAXOUTLEN 4096
++#define KTEST_MAXLEN 256
++#define KTEST_MAXOUTLEN 512
+ #define KTEST_MAXVARS 3
+ 
+ #define KTEST_NUM_TESTCASE_MODES 2
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/pexpert/arm/pe_init.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/pexpert/arm/pe_init.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/pexpert/arm/pe_init.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/pexpert/arm/pe_init.c	2026-12-11 08:08:49
+@@ -565,8 +565,13 @@
+ 	 * vc-text=1 draws the kernel console as text on the boot framebuffer and mirrors it with the serial console
+ 	 * (as on the UniXNU virtual boards). v_display stays set, so a display driver can still take the framebuffer over.
+ 	 */
+-	uint32_t vc_text = 0;
++	uint32_t vc_text = 0, vc_scale = 0;
+ 	PE_parse_boot_argn("vc-text", &vc_text, sizeof(vc_text));
++	extern void vc_set_text_scale(uint32_t);
++	if (PE_parse_boot_argn("vc-text-scale", &vc_scale, sizeof(vc_scale)) && vc_scale >= 1 && vc_scale <= 8)
++		vc_set_text_scale(vc_scale);
++	else if (vc_text)
++		vc_set_text_scale(2);
+ 	if (PE_state.video.v_display && !vc_text) {
+ 		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
+ 	} else {
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/pexpert/arm/pe_kprintf.c /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/pexpert/arm/pe_kprintf.c
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/pexpert/arm/pe_kprintf.c	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/pexpert/arm/pe_kprintf.c	2026-12-02 13:08:30
+@@ -13,7 +13,12 @@
+ #include <kern/simple_lock.h>
+ #include <os/log_private.h>
+ #include <libkern/section_keywords.h>
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#include <QcomEarlyLog.h>
++#endif
+ 
++
+ /* Globals */
+ typedef void (*PE_kputc_t)(char);
+ SECURITY_READ_ONLY_LATE(PE_kputc_t) PE_kputc;
+@@ -30,6 +35,50 @@
+ SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
+ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ 
++#if XNU_QCOM_USB_DEBUG
++static bool qcom_usb_debug_kprintf_requested;
++static bool qcom_early_kprintf = true;
++/* Must remain in initialized data: assembly writes before BSS clearing. */
++uint64_t qcom_early_entry_ticks = UINT64_MAX;
++#if QUD_ENABLE_EARLY_STAGE_LOG
++void
++qcom_early_log_stage(const char *stage)
++{
++	static bool entry_reported;
++	uint64_t now, frequency;
++	__asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(now) :: "memory");
++	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
++	if (!entry_reported) {
++		entry_reported = true;
++		qcom_early_emit("start_first_cpu", qcom_early_entry_ticks,
++		    qcom_early_entry_ticks, frequency, qcom_usb_debug_enqueue_putc);
++	}
++	qcom_early_emit(stage, now, qcom_early_entry_ticks, frequency,
++	    qcom_usb_debug_enqueue_putc);
++}
++#else
++void
++qcom_early_log_stage(const char *stage)
++{
++	(void)stage;
++}
++#endif
++static void
++qcom_usb_tee(char c)
++{
++	/* The fallback console sink performs its own raw USB tee. */
++	if (PE_kputc == console_write_unbuffered) {
++		PE_kputc(c);
++		return;
++	}
++	qcom_usb_debug_putc(c);
++	if (PE_kputc && PE_kputc != qcom_usb_debug_putc) PE_kputc(c);
++}
++#define QCOM_USB_DEBUG_KPRINTF_PUTC qcom_usb_tee
++#else
++#define QCOM_USB_DEBUG_KPRINTF_PUTC PE_kputc
++#endif
++
+ static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
+ 
+ static void serial_putc_crlf(char c);
+@@ -54,6 +103,11 @@
+ 		disable_kprintf_output = false;
+ 	}
+ #endif
++#if XNU_QCOM_USB_DEBUG
++	/* Defer requested verbose output until the early sink is installed. */
++	qcom_usb_debug_kprintf_requested = !disable_kprintf_output;
++	disable_kprintf_output = true;
++#endif
+ }
+ // Do this early, so other code can depend on whether kprintf is enabled.
+ STARTUP(TUNABLES, STARTUP_RANK_LAST, PE_init_kprintf_config);
+@@ -83,7 +137,7 @@
+ 	va_list         listp;
+ 
+ 	va_start(listp, format);
+-	_doprnt_log(format, &listp, PE_kputc, 16);
++	_doprnt_log(format, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 	va_end(listp);
+ }
+ #define MP_DEBUG_KPRINTF(x...)  _kprintf(x)
+@@ -106,7 +160,16 @@
+ 	va_list         listp2;
+ 	boolean_t       state;
+ 	void           *caller = __builtin_return_address(0);
++#if XNU_QCOM_USB_DEBUG
++	if (qcom_early_kprintf) {
++		/* CPU-only before CPU data, locks and USB mappings are available. */
++		va_start(listp, fmt);
++		_doprnt_log(fmt, &listp, qcom_usb_debug_enqueue_putc, 16);
++		va_end(listp);
++	}
++#endif
+ 
++
+ 	if (!disable_serial_output && !disable_kprintf_output) {
+ 		va_start(listp, fmt);
+ 		va_copy(listp2, listp);
+@@ -126,7 +189,7 @@
+ 			cpu_last_locked = cpu_number();
+ 		}
+ 
+-		_doprnt_log(fmt, &listp, PE_kputc, 16);
++		_doprnt_log(fmt, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 
+ 		simple_unlock(&kprintf_lock);
+ 
+diff -ruN -x .DS_Store -x *.orig -x *.rej /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/pexpert/pexpert/arm64/BCM2837.h /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/pexpert/pexpert/arm64/BCM2837.h
+--- /Volumes/data/nt01-kit/lanes/main/mac/build-inputs/smp8-telemetry-kimi/stage/out/qvanise/ipados-27.0.1-24A446/qvanise/tree/.cache/xnu-work/pexpert/pexpert/arm64/BCM2837.h	2026-12-03 16:19:55
++++ /Volumes/data/nt01-kit/lanes/ios18-backport-16k/mac/xnu-12377-16k/pexpert/pexpert/arm64/BCM2837.h	2026-12-11 08:07:37
+@@ -23,7 +23,8 @@
+ #define __ARM_VFP__               4
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
+-#define __ARM64_PMAP_SUBPAGE_L1__ 1
++#define __ARM_16K_PG__            1
++#define __ARM_RANGE_TLBI__        1
+ /* sheng: the ADT marks A510 cores as an E cluster and the rest as a P cluster, scheduled by Edge. */
+ #define __ARM_AMP__               1
+ 

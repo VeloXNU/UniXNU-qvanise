@@ -441,21 +441,24 @@ extern "C" void nt01_adreno_prepare_import(void *task,uint64_t address,size_t by
         out->fail_stage=17;out->status=kIOReturnNoMemory;return;
     }
     size_t cnt=0;
-    for(size_t offset=0;offset<bytes;offset+=4096) {
+    for(size_t offset=0;offset<bytes;) {
         IOByteCount length=0;
         addr64_t physical=imp->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
-        if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical) {
+        size_t step=(size_t)(length & ~(IOByteCount)4095);
+        if(step>bytes-offset)step=bytes-offset;
+        if(!physical || (physical&4095) || step<4096 || physical>=limit || step>limit-physical) {
             out->fail_stage=18;out->fail_pa=physical;out->fail_offset=offset;
             (void)imp->complete();imp->release();IODeleteData(sp,NativeAdrenoPhysicalSpan,cap);
             out->status=kIOReturnUnsupported;return;
         }
-        if(NativeAdrenoPoolContains(physical,4096)) {
+        if(NativeAdrenoPoolContains(physical,step)) {
             out->fail_stage=18;out->fail_pa=physical;out->fail_offset=offset;
             (void)imp->complete();imp->release();IODeleteData(sp,NativeAdrenoPhysicalSpan,cap);
             out->status=kIOReturnNotPermitted;return;
         }
-        if(cnt && physical==sp[cnt-1].physical+sp[cnt-1].bytes)sp[cnt-1].bytes+=4096;
-        else sp[cnt++]={offset,physical,4096};
+        if(cnt && physical==sp[cnt-1].physical+sp[cnt-1].bytes)sp[cnt-1].bytes+=step;
+        else sp[cnt++]={offset,physical,step};
+        offset+=step;
     }
     out->imported=imp;out->spans=sp;out->span_count=cnt;out->span_capacity=cap;
     out->read_only=ro;out->owner_uncached=NativeAdrenoPagesUncached(sp,cnt);
@@ -518,20 +521,23 @@ IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes
     span_capacity_=bytes/4096;
     spans_=IONewData(NativeAdrenoPhysicalSpan,span_capacity_);
     if(!spans_) {status=kIOReturnNoMemory;goto failed;}
-    for(size_t offset=0;offset<bytes;offset+=4096) {
+    for(size_t offset=0;offset<bytes;) {
         IOByteCount length=0;
         addr64_t physical=imported_->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
-        if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical)
+        size_t step=(size_t)(length & ~(IOByteCount)4095);
+        if(step>bytes-offset)step=bytes-offset;
+        if(!physical || (physical&4095) || step<4096 || physical>=limit || step>limit-physical)
             {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
              status=kIOReturnUnsupported;goto failed;}
         /* A range that maps pool pages (a client view of a pool BO) is not imported: the pin of such a range holds no page, so the
          * pool could give the pages to another client while this import still maps them for the GPU. */
-        if(NativeAdrenoPoolContains(physical,4096))
+        if(NativeAdrenoPoolContains(physical,step))
             {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
              status=kIOReturnNotPermitted;goto failed;}
         if(span_count_ && physical==spans_[span_count_-1].physical+spans_[span_count_-1].bytes)
-            spans_[span_count_-1].bytes+=4096;
-        else spans_[span_count_++]={offset,physical,4096};
+            spans_[span_count_-1].bytes+=step;
+        else spans_[span_count_++]={offset,physical,step};
+        offset+=step;
     }
     native_adreno_import_stage=19;
     owner_uncached_=NativeAdrenoPagesUncached(spans_,span_count_);
@@ -602,7 +608,7 @@ IOReturn NativeAdrenoMemory::release()
          * of system memory maps its VM object, which keeps the pages until the view goes. */
         for(size_t i=0;i<span_count_ && i<64;++i) {
             char name[17]={};void *pmap=nullptr;uint64_t va=0;
-            if(native_pmap_user_mappings((ppnum_t)(spans_[i].physical>>12),&pmap,&va,name)) {
+            if(native_pmap_user_mappings((ppnum_t)(spans_[i].physical>>PAGE_SHIFT),&pmap,&va,name)) {
                 native_adreno_free_user_mapped[0]=native_adreno_free_user_mapped[0]+1;
                 native_adreno_free_user_mapped[1]=(uint32_t)(va>>12);
                 break;

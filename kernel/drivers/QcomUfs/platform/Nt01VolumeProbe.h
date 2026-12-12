@@ -26,7 +26,11 @@ static unsigned nt01VerifyVolumes(Read read, Hash sha256, const Nt01VolumeIdenti
   const uint64_t span=(uint64_t(actual.last)-actual.first+1)*4096;
   const uint64_t bytes=le64(buf+16);
   if(!bytes || bytes>span) return 5;
+#if defined(NT01_IPSW_24B156)
+  const uint64_t inner[2]={0x10000000,0x0e750000};
+#else
   const uint64_t inner[2]={0x10000000,0x0f0a8000};
+#endif
   const char *names[2]={"OS","SystemOS"};
   for(unsigned i=0;i<2;++i) {
     const uint8_t *entry=buf+24+i*128;

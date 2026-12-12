@@ -255,7 +255,8 @@ class QcomUfsBlock : public IOBlockStorageDevice {
   uint64_t absolute = 0;
   uint64_t bytes = 0;
   char label[32] = {};
-  static constexpr unsigned kBounces = 24;
+  static constexpr unsigned kBounces = 16;
+  static constexpr size_t kBounceBytes = 512U << 10;
   uint8_t *bounces[kBounces] = {};
   uint32_t bounceFree = 0;
   IOLock *windowLock = nullptr;
@@ -352,7 +353,7 @@ bool QcomUfsBlock::configure(const char *name, uint64_t absoluteOffset, uint64_t
   raCacheReady();
   for (unsigned k = 0; k < kBounces; ++k) {
     vm_offset_t addr = 0;
-    if (kmem_alloc(kernel_map, &addr, kDataMax,
+    if (kmem_alloc(kernel_map, &addr, kBounceBytes,
                    static_cast<kma_flags_t>(KMA_KOBJECT | KMA_DATA),
                    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
       if (!k) return false;
@@ -672,11 +673,6 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
       if (bitmap && bitmap->isVerified(index, length)) {
         __atomic_fetch_add(&native_ufs_verified_hits, 1, __ATOMIC_RELAXED);
-#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
-        boot_progress_poll();
-#else
-        if (boot_progress_poll) boot_progress_poll();
-#endif
         return kIOReturnSuccess;
       }
       const uint64_t t0 = timerTicks();
@@ -696,15 +692,89 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
       }
       if (bitmap) bitmap->markVerified(index, length);
       __atomic_fetch_add(&native_ufs_verified_blocks, 1, __ATOMIC_RELAXED);
-#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
-      boot_progress_poll();
-#else
-      if (boot_progress_poll) boot_progress_poll();
-#endif
 #else
       (void)index;
       (void)data;
       (void)length;
+#endif
+      return kIOReturnSuccess;
+    }
+    IOReturn verifyRange(uint64_t firstBlock, uint32_t blockCount, const uint8_t *data, uint64_t windowBytes)
+    {
+#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+      if (!blockCount) return kIOReturnSuccess;
+      if (view->hashes || blockCount > 32U) {
+        for (uint32_t idx = 0; idx < blockCount; ++idx) {
+          const uint64_t wb = firstBlock + idx;
+          const uint64_t off = wb * 4096ULL;
+          if (off >= windowBytes) return kIOReturnBadArgument;
+          const size_t len = static_cast<size_t>(windowBytes - off < 4096ULL ? windowBytes - off : 4096ULL);
+          const IOReturn rc = verify(wb, data + static_cast<size_t>(idx) * 4096U, len);
+          if (rc != kIOReturnSuccess) return rc;
+        }
+        return kIOReturnSuccess;
+      }
+      bool needHash[32] = {};
+      bool anyUnverified = false;
+      uint64_t cachedHits = 0;
+      for (uint32_t idx = 0; idx < blockCount; ++idx) {
+        const uint64_t wb = firstBlock + idx;
+        const uint64_t off = wb * 4096ULL;
+        if (off >= windowBytes) return kIOReturnBadArgument;
+        const size_t len = static_cast<size_t>(windowBytes - off < 4096ULL ? windowBytes - off : 4096ULL);
+        if (bitmap && bitmap->isVerified(wb, len)) {
+          ++cachedHits;
+        } else {
+          needHash[idx] = true;
+          anyUnverified = true;
+        }
+      }
+      if (cachedHits) __atomic_fetch_add(&native_ufs_verified_hits, cachedHits, __ATOMIC_RELAXED);
+      if (!anyUnverified) return kIOReturnSuccess;
+      if (firstBlock >= view->block_count || blockCount > view->block_count - firstBlock) {
+        gDiagnostic.stage = "read block integrity";
+        gDiagnostic.verify = static_cast<uint32_t>(VR_BLOCK);
+        __atomic_fetch_add(&native_ufs_integrity_failures, 1, __ATOMIC_RELAXED);
+        return kIOReturnNotPrivileged;
+      }
+      const uint64_t t0 = timerTicks();
+      uint8_t hashes[32 * 32];
+      VrootKernelOps ops;
+      if (!vrootTableEntries(gVrootCache, ops, *table, firstBlock, blockCount, hashes)) {
+        __atomic_fetch_add(&native_ufs_verify_ticks, timerTicks() - t0, __ATOMIC_RELAXED);
+        gDiagnostic.stage = "read block integrity";
+        gDiagnostic.verify = static_cast<uint32_t>(VR_HASH_TABLE);
+        __atomic_fetch_add(&native_ufs_integrity_failures, 1, __ATOMIC_RELAXED);
+        return kIOReturnNotPrivileged;
+      }
+      uint64_t verifiedNow = 0;
+      for (uint32_t idx = 0; idx < blockCount; ++idx) {
+        if (!needHash[idx]) continue;
+        const uint64_t wb = firstBlock + idx;
+        const uint64_t off = wb * 4096ULL;
+        const size_t len = static_cast<size_t>(windowBytes - off < 4096ULL ? windowBytes - off : 4096ULL);
+        struct vr_view one = *view;
+        one.hashes = &hashes[idx * 32U];
+        one.image_bytes = view->image_bytes - wb * VR_BLOCK_BYTES;
+        one.block_count = 1;
+        const int status = vr_verify_block(&one, 0, data + static_cast<size_t>(idx) * 4096U, len, &vr_xnu_crypto);
+        if (status != VR_OK) {
+          __atomic_fetch_add(&native_ufs_verify_ticks, timerTicks() - t0, __ATOMIC_RELAXED);
+          gDiagnostic.stage = "read block integrity";
+          gDiagnostic.verify = static_cast<uint32_t>(status);
+          __atomic_fetch_add(&native_ufs_integrity_failures, 1, __ATOMIC_RELAXED);
+          return kIOReturnNotPrivileged;
+        }
+        if (bitmap) bitmap->markVerified(wb, len);
+        ++verifiedNow;
+      }
+      __atomic_fetch_add(&native_ufs_verify_ticks, timerTicks() - t0, __ATOMIC_RELAXED);
+      if (verifiedNow) __atomic_fetch_add(&native_ufs_verified_blocks, verifiedNow, __ATOMIC_RELAXED);
+#else
+      (void)firstBlock;
+      (void)blockCount;
+      (void)data;
+      (void)windowBytes;
 #endif
       return kIOReturnSuccess;
     }
@@ -766,17 +836,7 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
         uint8_t *b = takeBounce();
         raStatus = operations.read(lba, takeBlocks, b);
         if (raStatus == kIOReturnSuccess) {
-          for (uint32_t idx = 0; idx < takeBlocks; ++idx) {
-            const uint64_t wb = relBlock + idx;
-            const uint64_t off = wb * 4096;
-            if (off >= bytes) {
-              raStatus = kIOReturnBadArgument;
-              break;
-            }
-            const size_t len = static_cast<size_t>(bytes - off < 4096 ? bytes - off : 4096);
-            raStatus = operations.verify(wb, b + static_cast<size_t>(idx) * 4096, len);
-            if (raStatus != kIOReturnSuccess) break;
-          }
+          raStatus = operations.verifyRange(relBlock, takeBlocks, b, bytes);
         }
         if (raStatus == kIOReturnSuccess) {
           uint64_t usable = static_cast<uint64_t>(takeBlocks) * 4096 - skip;
@@ -792,17 +852,7 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
       }
 
       const uint8_t *slabPtr = gRaCache.slabData(slot);
-      for (uint32_t idx = 0; idx < takeBlocks; ++idx) {
-        const uint64_t wb = relBlock + idx;
-        const uint64_t off = wb * 4096;
-        if (off >= bytes) {
-          raStatus = kIOReturnBadArgument;
-          break;
-        }
-        const size_t len = static_cast<size_t>(bytes - off < 4096 ? bytes - off : 4096);
-        raStatus = operations.verify(wb, slabPtr + static_cast<size_t>(inSlab + idx) * 4096, len);
-        if (raStatus != kIOReturnSuccess) break;
-      }
+      raStatus = operations.verifyRange(relBlock, takeBlocks, slabPtr + static_cast<size_t>(inSlab) * 4096, bytes);
       if (raStatus == kIOReturnSuccess) {
         uint64_t usable = static_cast<uint64_t>(takeBlocks) * 4096 - skip;
         if (usable > remaining) usable = remaining;
@@ -815,9 +865,42 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
       if (raStatus != kIOReturnSuccess) break;
     }
     outcome = {raStatus, done};
+  } else if (!ufsWindowGeometry(absolute, bytes) || !count || block >= bytes / 512 || count > bytes / 512 - block) {
+    outcome = {kIOReturnBadArgument, 0};
   } else {
     uint8_t *bounce = takeBounce();
-    outcome = ufsReadWindow(operations, absolute, bytes, block, count, bounce);
+    const uint64_t windowFirstLba = absolute / 4096;
+    const uint64_t startByte = absolute + block * 512;
+    uint64_t remaining = count * 512;
+    while (remaining) {
+      const uint64_t lba = (startByte + outcome.done) / 4096;
+      const uint64_t skip = (startByte + outcome.done) % 4096;
+      uint64_t blocks = (skip + remaining + 4095) / 4096;
+      if (blocks > kBounceBytes / 4096) blocks = kBounceBytes / 4096;
+      const uint32_t takeBlocks = static_cast<uint32_t>(blocks);
+      outcome.status = operations.read(lba, takeBlocks, bounce);
+      if (outcome.status != kIOReturnSuccess) break;
+      for (uint32_t v = 0; v < takeBlocks; v += 32U) {
+        const uint32_t batch = (takeBlocks - v > 32U) ? 32U : (takeBlocks - v);
+        outcome.status = operations.verifyRange(
+            lba - windowFirstLba + v, batch, bounce + static_cast<size_t>(v) * 4096U, bytes);
+        if (outcome.status != kIOReturnSuccess) break;
+      }
+      if (outcome.status != kIOReturnSuccess) break;
+      uint64_t usable = static_cast<uint64_t>(takeBlocks) * 4096 - skip;
+      if (usable > remaining) usable = remaining;
+      const uint64_t copied = operations.copy(outcome.done, bounce + skip, usable);
+      if (copied > usable) {
+        outcome.status = kIOReturnIOError;
+        break;
+      }
+      outcome.done += copied;
+      if (copied != usable) {
+        outcome.status = kIOReturnIOError;
+        break;
+      }
+      remaining -= usable;
+    }
     giveBounce(bounce);
   }
   __atomic_fetch_add(&gWindowRequests, 1, __ATOMIC_RELAXED);
@@ -839,6 +922,13 @@ IOReturn QcomUfsBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
     }
   }
   nt01WindowIo(label, 1);
+  if (gNt01Mount) {
+#if defined(NATIVE_UFS_SOURCE_API) && NATIVE_UFS_SOURCE_API
+    boot_progress_poll();
+#else
+    if (boot_progress_poll) boot_progress_poll();
+#endif
+  }
   completion->action(completion->target, completion->parameter, outcome.status, outcome.done);
   return kIOReturnSuccess;
 }
@@ -876,7 +966,7 @@ void QcomUfsBlock::free()
   verifiedReady = false;
 #endif
   for (unsigned k = 0; k < kBounces; ++k) {
-    if (bounces[k]) kmem_free(kernel_map, reinterpret_cast<vm_offset_t>(bounces[k]), kDataMax);
+    if (bounces[k]) kmem_free(kernel_map, reinterpret_cast<vm_offset_t>(bounces[k]), kBounceBytes);
     bounces[k] = nullptr;
   }
   bounceFree = 0;
@@ -1528,7 +1618,7 @@ void native_ufs_stats_text(char *out, size_t size)
   snprintf(out, size,
            "UFS direct=%llu staged=%llu busy=%llu long=%c/%u pauses=%llu/%lluus spins=%llu/%lluus yields=%llu "
            "done=%llu/%llu/%llu/%llu/%llu old=%llu/%x/%u takers=%u poison=%u/%x/%x irqs=%llu sleeps=%llu wakes=%llu/%lluus "
-           "max=%lluus timeouts=%llu win=%llu/%lluM/%llums wait=%llu/%llums vb=%llu vt=%llu/%llu/%llu/%llu/%llu/%llu vtc=%llu/%llu vbh=%llu ra=%llu/%llu",
+           "max=%lluus timeouts=%llu win=%llu/%lluM/%llums wait=%llu/%llums vb=%llu vt=%llu/%llu/%llu/%llu/%llu/%llu vtc=%llu/%llu vbh=%llu ra=%llu/%llu rd=%llums vf=%llums",
            static_cast<unsigned long long>(st.directCommands),
            static_cast<unsigned long long>(st.stagedCommands),
            static_cast<unsigned long long>(st.busyRetries),
@@ -1550,7 +1640,8 @@ void native_ufs_stats_text(char *out, size_t size)
            count(gWindowRequests), count(gWindowBytes) >> 20,
            us(count(gWindowTicks)) / 1000, count(gBounceWaits), us(count(gBounceWaitTicks)) / 1000,
            verified, vtHits, vtMisses, vtReads, vtEvictions, vtWaits, vtFailures, vtPages, vtWiredKiB, vbh,
-           count(gRaCache.hits), count(gRaCache.misses));
+           count(gRaCache.hits), count(gRaCache.misses),
+           us(count(native_ufs_read_ticks)) / 1000, us(count(native_ufs_verify_ticks)) / 1000);
 }
 
 }  // extern "C"

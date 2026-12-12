@@ -505,7 +505,7 @@ int lineAudit(uint64_t pa, size_t bytes, uint32_t *dirty, uint32_t *stale) {
         bool written = true;
         for (unsigned i = 0; i < 8; ++i) if (d[i] != copy[i]) written = false;
         if (written) {
-            if (!*dirty && !native_adreno_audit_attr) native_adreno_audit_attr = 0x100 | (pmap_cache_attributes(unsigned(pa >> 12)) & 0xff);
+            if (!*dirty && !native_adreno_audit_attr) native_adreno_audit_attr = 0x100 | (pmap_cache_attributes(unsigned(pa >> PAGE_SHIFT)) & 0xff);
             ++*dirty;
         } else {
             ++*stale;

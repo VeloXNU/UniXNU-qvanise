@@ -104,7 +104,296 @@ extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *
 /* Export (int-147): method NativeAdrenoExportMethod hands one in-order piece of a blob to the board's UFS log (kits/sheng/BootLog.c), which writes
  * the newest complete blob to its export area. The render server sends its pipeline caches this way, so a later image can be built with them.
  * Input: {generation, total, offset, bytes} then the bytes. No GPU state is touched; any connection of the render server may send it. */
-enum : UInt32 {NativeAdrenoExportMethod=0x7100,NativeAdrenoExportMaxPiece=3968};
+enum : UInt32 {NativeAdrenoExportMethod=0x7100,NativeAdrenoExportMaxPiece=3968,NativeAdrenoUbwcRegMethod=0x7103,NativeAdrenoXprocUbwcMethod=0x7104};
+static_assert(NativeAdrenoUbwcRegMethod!=NativeGpuTraceMethod,"ubwc method collision");
+static_assert(NativeAdrenoXprocUbwcMethod!=NativeGpuTraceMethod && NativeAdrenoXprocUbwcMethod!=NativeAdrenoUbwcRegMethod,"xproc ubwc method collision");
+struct Nt01XprocUbwcIn {
+    uint32_t op;
+    uint32_t base_fmt;
+    uint64_t linear_va;
+    uint64_t shadow_handle;
+    uint32_t data_offset;
+    uint32_t data_pitch;
+    uint32_t meta_offset;
+    uint32_t meta_pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t ios_seed;
+    uint32_t reserved;
+};
+struct Nt01XprocUbwcOut {
+    uint32_t accepted;
+    uint32_t gen;
+    uint32_t ios_seed;
+    uint32_t base_fmt;
+    uint64_t handle;
+    uint64_t bytes;
+    uint32_t data_offset;
+    uint32_t data_pitch;
+    uint32_t meta_offset;
+    uint32_t meta_pitch;
+    uint32_t width;
+    uint32_t height;
+};
+static_assert(sizeof(Nt01XprocUbwcIn)==56,"xproc ubwc in");
+static_assert(sizeof(Nt01XprocUbwcOut)==56,"xproc ubwc out");
+struct Nt01XprocUbwcHold {
+    volatile int32_t refcnt;
+    size_t bytes;
+    size_t span_count;
+    bool write_combined;
+    IOBufferMemoryDescriptor *desc;
+    NativeAdrenoPhysicalSpan *spans;
+};
+struct Nt01XprocUbwcEntry {
+    bool used;
+    const void *owner;
+    uint64_t linear_va;
+    uint64_t linear_pa0;
+    uint32_t data_off;
+    uint32_t data_pitch;
+    uint32_t meta_off;
+    uint32_t meta_pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t base_fmt;
+    uint32_t ios_seed;
+    uint32_t gen;
+    Nt01XprocUbwcHold *hold;
+};
+static constexpr unsigned kNt01XprocUbwcMaxEntries=32u;
+static constexpr uint32_t kNt01XprocOpRegister=1u;
+static constexpr uint32_t kNt01XprocOpUpdateSeed=2u;
+static constexpr uint32_t kNt01XprocOpUnregister=3u;
+static constexpr uint32_t kNt01XprocOpLookupImport=4u;
+static IOLock *gXprocUbwcLock=nullptr;
+static Nt01XprocUbwcEntry gXprocUbwc[kNt01XprocUbwcMaxEntries]={};
+static uint32_t gXprocGenSeq=0;
+static IOLock *ensureXprocUbwcLock() {
+    IOLock *lk=__atomic_load_n(&gXprocUbwcLock,__ATOMIC_ACQUIRE);
+    if(lk)return lk;
+    IOLock *fresh=IOLockAlloc();
+    if(!fresh)return nullptr;
+    IOLock *expected=nullptr;
+    if(!__atomic_compare_exchange_n(&gXprocUbwcLock,&expected,fresh,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+        IOLockFree(fresh);
+        return expected;
+    }
+    return fresh;
+}
+static void nt01XprocHoldRelease(Nt01XprocUbwcHold *h) {
+    if(!h)return;
+    if(__atomic_sub_fetch(&h->refcnt,1,__ATOMIC_ACQ_REL)==0) {
+        if(h->desc){(void)h->desc->complete();h->desc->release();h->desc=nullptr;}
+        if(h->spans && h->span_count){IODeleteData(h->spans,NativeAdrenoPhysicalSpan,h->span_count);h->spans=nullptr;}
+        IOFree(h,sizeof(*h));
+    }
+}
+static void nt01XprocUbwcUnregisterOwner(const void *owner,uint64_t linearVa,bool matchVa) {
+    IOLock *lk=ensureXprocUbwcLock();
+    if(!lk)return;
+    Nt01XprocUbwcHold *drop[kNt01XprocUbwcMaxEntries]={};
+    unsigned dropCnt=0;
+    IOLockLock(lk);
+    for(unsigned i=0;i<kNt01XprocUbwcMaxEntries;++i) {
+        if(gXprocUbwc[i].used && gXprocUbwc[i].owner==owner &&
+           (!matchVa || gXprocUbwc[i].linear_va==linearVa)) {
+            drop[dropCnt++]=gXprocUbwc[i].hold;
+            gXprocUbwc[i]={};
+        }
+    }
+    IOLockUnlock(lk);
+    for(unsigned i=0;i<dropCnt;++i)nt01XprocHoldRelease(drop[i]);
+}
+struct Nt01UbwcRegIn {
+    uint64_t linear_va;
+    uint64_t shadow_handle;
+    uint32_t data_offset;
+    uint32_t data_pitch;
+    uint32_t meta_offset;
+    uint32_t meta_pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t flags;
+    uint32_t reserved;
+};
+struct Nt01UbwcRegOut {
+    uint32_t accepted;
+    uint32_t gen;
+};
+static_assert(sizeof(Nt01UbwcRegIn)==48,"ubwc reg in");
+static_assert(sizeof(Nt01UbwcRegOut)==8,"ubwc reg out");
+
+struct Nt01UbwcHold {
+    volatile int32_t refcnt;
+    unsigned page_count;
+    IOBufferMemoryDescriptor *desc;
+    NativeAdrenoPoolGrant *grant;
+    uint64_t *pages;
+};
+struct Nt01UbwcEntry {
+    bool used;
+    const void *owner;
+    uint64_t linear_va;
+    uint64_t linear_pa0;
+    uint32_t data_off;
+    uint32_t data_pitch;
+    uint32_t meta_off;
+    uint32_t meta_pitch;
+    uint32_t gen;
+    Nt01UbwcHold *hold;
+};
+static constexpr unsigned kNt01UbwcMaxEntries=16u;
+static IOLock *gUbwcLock=nullptr;
+static Nt01UbwcEntry gUbwcEntries[kNt01UbwcMaxEntries]={};
+static uint32_t gUbwcGenSeq=0;
+static uint32_t gUbwcSnapReq=0;
+static uint32_t gUbwcSnapDone=0;
+static uint32_t gUbwcSnapClients=0;
+static constexpr uint32_t kNt01UbwcFlagWaitSnap=1u;
+static constexpr uint32_t kNt01UbwcFlagSnapDone=2u;
+static constexpr unsigned kNt01DpuObservedMax=16u;
+static uint64_t gDpuObservedPa0[kNt01DpuObservedMax]={};
+static unsigned gDpuObservedCnt=0u;
+static void nt01UbwcNoteDpuPa0Locked(uint64_t pa0) {
+    if(!pa0)return;
+    for(unsigned i=0;i<kNt01DpuObservedMax;++i) {
+        if(gDpuObservedPa0[i]==pa0)return;
+    }
+    const unsigned idx=(gDpuObservedCnt++)%kNt01DpuObservedMax;
+    gDpuObservedPa0[idx]=pa0;
+}
+static bool nt01UbwcIsDpuPa0Locked(uint64_t pa0) {
+    if(!pa0)return false;
+    for(unsigned i=0;i<kNt01DpuObservedMax;++i) {
+        if(gDpuObservedPa0[i]==pa0)return true;
+    }
+    return false;
+}
+
+static IOLock *ensureUbwcLock() {
+    IOLock *lk=__atomic_load_n(&gUbwcLock,__ATOMIC_ACQUIRE);
+    if(lk)return lk;
+    IOLock *fresh=IOLockAlloc();
+    if(!fresh)return nullptr;
+    IOLock *expected=nullptr;
+    if(!__atomic_compare_exchange_n(&gUbwcLock,&expected,fresh,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+        IOLockFree(fresh);
+        return expected;
+    }
+    return fresh;
+}
+static void nt01UbwcHoldRelease(Nt01UbwcHold *h) {
+    if(!h)return;
+    if(__atomic_sub_fetch(&h->refcnt,1,__ATOMIC_ACQ_REL)==0) {
+        if(h->desc){(void)h->desc->complete();h->desc->release();h->desc=nullptr;}
+        if(h->grant){NativeAdrenoPoolRelease(h->grant);h->grant=nullptr;}
+        if(h->pages && h->page_count){IOFreeData(h->pages,size_t(h->page_count)*sizeof(uint64_t));h->pages=nullptr;}
+        IOFree(h,sizeof(*h));
+    }
+}
+static void nt01UbwcUnregisterOwner(const void *owner,uint64_t linearVa,bool matchVa,bool *snapActive=nullptr) {
+    IOLock *lk=ensureUbwcLock();
+    if(!lk)return;
+    Nt01UbwcHold *drop[kNt01UbwcMaxEntries]={};
+    unsigned dropCnt=0;
+    IOLockLock(lk);
+    for(unsigned i=0;i<kNt01UbwcMaxEntries;++i) {
+        if(gUbwcEntries[i].used && gUbwcEntries[i].owner==owner &&
+           (!matchVa || gUbwcEntries[i].linear_va==linearVa)) {
+            drop[dropCnt++]=gUbwcEntries[i].hold;
+            gUbwcEntries[i]={};
+        }
+    }
+    if(!matchVa) {
+        if(snapActive && *snapActive) {
+            *snapActive=false;
+            if(gUbwcSnapClients>0u)--gUbwcSnapClients;
+        }
+        IOLockWakeup(lk,&gUbwcSnapReq,false);
+        IOLockWakeup(lk,&gUbwcSnapDone,false);
+    }
+    IOLockUnlock(lk);
+    for(unsigned i=0;i<dropCnt;++i)nt01UbwcHoldRelease(drop[i]);
+}
+extern "C" uint32_t nt01_adreno_ubwc_gen(uint64_t linear_pa0) {
+    if(!linear_pa0)return 0u;
+    IOLock *lk=ensureUbwcLock();
+    if(!lk)return 0u;
+    uint32_t gen=0u;
+    IOLockLock(lk);
+    nt01UbwcNoteDpuPa0Locked(linear_pa0);
+    for(unsigned i=0;i<kNt01UbwcMaxEntries;++i) {
+        if(gUbwcEntries[i].used && gUbwcEntries[i].linear_pa0==linear_pa0) {
+            gen=gUbwcEntries[i].gen;
+            break;
+        }
+    }
+    IOLockUnlock(lk);
+    return gen;
+}
+extern "C" bool nt01_adreno_ubwc_request_snap(uint32_t timeoutMs) {
+    IOLock *lk=__atomic_load_n(&gUbwcLock,__ATOMIC_ACQUIRE);
+    if(!lk)return false;
+    const uint64_t startMt=mach_absolute_time();
+    IOLockLock(lk);
+    if(gUbwcSnapClients==0u) {
+        IOLockUnlock(lk);
+        return false;
+    }
+    const uint32_t target=++gUbwcSnapReq;
+    IOLockWakeup(lk,&gUbwcSnapReq,false);
+    uint64_t deadline=0;
+    clock_interval_to_deadline(timeoutMs,kMillisecondScale,&deadline);
+    while(int32_t(gUbwcSnapDone-target)<0 && gUbwcSnapClients>0u) {
+        if(IOLockSleepDeadline(lk,&gUbwcSnapDone,deadline,THREAD_UNINT)==THREAD_TIMED_OUT)break;
+    }
+    const uint32_t doneNow=gUbwcSnapDone;
+    const uint32_t clientsNow=gUbwcSnapClients;
+    const bool ok=(int32_t(doneNow-target)>=0);
+    IOLockUnlock(lk);
+    uint64_t elapsedNs=0;
+    const uint64_t endMt=mach_absolute_time();
+    if(endMt>startMt)absolutetime_to_nanoseconds(endMt-startMt,&elapsedNs);
+    const uint32_t waitMs=uint32_t(elapsedNs/1000000ULL);
+    IOLog("NT01_ADRENO_UBWC_SNAP req=%u done=%u ok=%u wait_ms=%u clients=%u\n",
+          target,doneNow,ok?1u:0u,waitMs,clientsNow);
+    return ok;
+}
+extern "C" bool nt01_adreno_ubwc_acquire(uint64_t linear_pa0,uint64_t *pages_out,unsigned max_pages,
+    unsigned *page_count_out,uint32_t *data_off_out,uint32_t *data_pitch_out,
+    uint32_t *meta_off_out,uint32_t *meta_pitch_out,uint32_t *gen_out,void **hold_out) {
+    if(!linear_pa0 || !pages_out || !page_count_out || !data_off_out || !data_pitch_out ||
+       !meta_off_out || !meta_pitch_out || !gen_out || !hold_out)return false;
+    *hold_out=nullptr;
+    IOLock *lk=ensureUbwcLock();
+    if(!lk)return false;
+    bool ok=false;
+    IOLockLock(lk);
+    nt01UbwcNoteDpuPa0Locked(linear_pa0);
+    for(unsigned i=0;i<kNt01UbwcMaxEntries;++i) {
+        Nt01UbwcEntry &e=gUbwcEntries[i];
+        if(e.used && e.linear_pa0==linear_pa0 && e.hold && e.hold->pages &&
+           e.hold->page_count>0 && e.hold->page_count<=max_pages) {
+            __atomic_fetch_add(&e.hold->refcnt,1,__ATOMIC_ACQ_REL);
+            memcpy(pages_out,e.hold->pages,size_t(e.hold->page_count)*sizeof(uint64_t));
+            *page_count_out=e.hold->page_count;
+            *data_off_out=e.data_off;
+            *data_pitch_out=e.data_pitch;
+            *meta_off_out=e.meta_off;
+            *meta_pitch_out=e.meta_pitch;
+            *gen_out=e.gen;
+            *hold_out=e.hold;
+            ok=true;
+            break;
+        }
+    }
+    IOLockUnlock(lk);
+    return ok;
+}
+extern "C" void nt01_adreno_ubwc_release(void *hold) {
+    nt01UbwcHoldRelease(static_cast<Nt01UbwcHold *>(hold));
+}
 extern "C" int boot_log_export_put(uint32_t generation,uint32_t total,uint32_t offset,const void *data,uint32_t size) __attribute__((weak_import));
 extern "C" {volatile uint32_t native_adreno_export_stats[4];}   /* [0] pieces taken, [1] refused, [2] last generation, [3] its total bytes */
 extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void);
@@ -442,6 +731,7 @@ class AGXDeviceUserClient : public IOUserClient {
     bool closing_=false;   /* guarded by g.lock; blocks new core_/space_ ops while clientClose() drains active_refs_ */
     uint32_t active_refs_=0;   /* guarded by g.lock; in-flight core_/space_ users across unlocked waits/misses */
     bool handoffOnly_=false;
+    bool ubwcSnapActive_=false;
     bool kernel_=false;
     NativeAdrenoUserClient *core_=nullptr;   /* own core; deleted on successful close or in free(), never while live_ or active_refs_>0 */
     NativeAdrenoProcessVm *space_=nullptr;   /* a user connection's own address space */
@@ -742,11 +1032,11 @@ IOReturn AGXDeviceUserClient::clientClose()
      * release shared slot/kernel_client metadata, and move core_/space_ to local pointers.
      * The 2s GPU wait, VM drain, BO unmaps/releases, forgetVm and SMMU table teardown run outside g.lock. */
     IOLockLock(g.lock);
+    __atomic_store_n(&closing_,true,__ATOMIC_RELEASE);
     if(gMailboxOwner==this) {mailbox=gMailboxOwner;gMailboxOwner=nullptr;gMailboxMapped=false;}
     if(live_) {
         wasLive=true;
         __atomic_store_n(&live_,false,__ATOMIC_RELEASE);
-        closing_=true;
         while(active_refs_>0)IOLockSleep(g.lock,&active_refs_,THREAD_UNINT);
         closingCore=core_;core_=nullptr;
         closingSpace=space_;space_=nullptr;
@@ -758,6 +1048,8 @@ IOReturn AGXDeviceUserClient::clientClose()
     }
     IOLockUnlock(g.lock);
 
+    nt01UbwcUnregisterOwner(this,0,false,&ubwcSnapActive_);
+    nt01XprocUbwcUnregisterOwner(this,0,false);
     if(mailbox)mailbox->release();
     dropViews(0);
 
@@ -796,6 +1088,8 @@ IOReturn AGXDeviceUserClient::clientClose()
 }
 void AGXDeviceUserClient::free()
 {
+    nt01UbwcUnregisterOwner(this,0,false,&ubwcSnapActive_);
+    nt01XprocUbwcUnregisterOwner(this,0,false);
     dropViews(0);
     if(view_lock_)IOLockLock(view_lock_);
     if(views_) {IODelete(views_,View,view_capacity_);views_=nullptr;view_capacity_=0;}
@@ -1322,6 +1616,600 @@ IOReturn AGXDeviceUserClient::runTimed(uint32_t method,const void *input,size_t 
 
     if(method>=NativeAdrenoHandoffBase && method<=NativeAdrenoHandoffLast)
         return native_gop_handoff_call(method-NativeAdrenoHandoffBase,current_task(),input,input_size,output,output_size);
+    if(method==NativeAdrenoUbwcRegMethod) {
+        auto logUbwcErr=[](unsigned stage,IOReturn errSt,uint64_t va,uint64_t h) {
+            static uint32_t sErrLog=0;
+            if(__atomic_fetch_add(&sErrLog,1u,__ATOMIC_RELAXED)<8u) {
+                IOLog("NT01_ADRENO_UBWC_ERR stage=%u st=0x%x va=0x%llx h=%llu\n",
+                      stage,unsigned(errSt),static_cast<unsigned long long>(va),
+                      static_cast<unsigned long long>(h));
+            }
+        };
+        char caller[20]={};proc_selfname(caller,sizeof caller);
+        if(!isRenderServer(caller,sizeof caller) || !input || input_size!=sizeof(Nt01UbwcRegIn) ||
+           !output || output_size!=sizeof(Nt01UbwcRegOut)) {
+            logUbwcErr(1u,kIOReturnBadArgument,input_size,output_size);
+            return kIOReturnBadArgument;
+        }
+        unsigned dpuUbwc=1u;PE_parse_boot_argn("dpu-ubwc",&dpuUbwc,sizeof(dpuUbwc));
+        if(dpuUbwc==0u) {
+            Nt01UbwcRegOut rep{0u,0u};
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        Nt01UbwcRegIn req{};
+        memcpy(&req,input,sizeof(req));
+        if(req.flags==kNt01UbwcFlagWaitSnap) {
+            if(!handoffOnly_)return kIOReturnUnsupported;
+            IOLock *lk=ensureUbwcLock();
+            if(!lk)return kIOReturnNoMemory;
+            IOLockLock(lk);
+            if(!ubwcSnapActive_ && !__atomic_load_n(&closing_,__ATOMIC_ACQUIRE)) {
+                ubwcSnapActive_=true;
+                ++gUbwcSnapClients;
+            }
+            while(!__atomic_load_n(&closing_,__ATOMIC_ACQUIRE) && gUbwcSnapReq==gUbwcSnapDone) {
+                if(IOLockSleep(lk,&gUbwcSnapReq,THREAD_ABORTSAFE)!=THREAD_AWAKENED)break;
+            }
+            const bool fire=(!__atomic_load_n(&closing_,__ATOMIC_ACQUIRE) && gUbwcSnapReq!=gUbwcSnapDone);
+            if(!fire && ubwcSnapActive_) {
+                ubwcSnapActive_=false;
+                if(gUbwcSnapClients>0u)--gUbwcSnapClients;
+                IOLockWakeup(lk,&gUbwcSnapDone,false);
+            }
+            const uint32_t reqSnap=gUbwcSnapReq;
+            IOLockUnlock(lk);
+            Nt01UbwcRegOut rep{fire?1u:0u,reqSnap};
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        if(req.flags==kNt01UbwcFlagSnapDone) {
+            IOLock *lk=ensureUbwcLock();
+            if(!lk)return kIOReturnNoMemory;
+            IOLockLock(lk);
+            gUbwcSnapDone=gUbwcSnapReq;
+            IOLockWakeup(lk,&gUbwcSnapDone,false);
+            IOLockUnlock(lk);
+            Nt01UbwcRegOut rep{1u,gUbwcSnapDone};
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        if(req.shadow_handle==0ULL) {
+            nt01UbwcUnregisterOwner(this,req.linear_va,req.linear_va!=0ULL);
+            Nt01UbwcRegOut rep{1u,0u};
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        if(!req.linear_va || (req.linear_va&0xfffULL) || !req.data_pitch || !req.meta_pitch ||
+           !req.width || !req.height) {
+            logUbwcErr(2u,kIOReturnBadArgument,req.linear_va,req.shadow_handle);
+            return kIOReturnBadArgument;
+        }
+        const IOOptionBits mdOpts=static_cast<IOOptionBits>(kIODirectionOut)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
+        IOMemoryDescriptor *linMd=IOMemoryDescriptor::withAddressRange(
+            mach_vm_address_t(req.linear_va),4096,mdOpts,current_task());
+        if(!linMd) {
+            logUbwcErr(3u,kIOReturnBadArgument,req.linear_va,req.shadow_handle);
+            return kIOReturnBadArgument;
+        }
+        const IOReturn prepRc=linMd->prepare();
+        if(prepRc!=kIOReturnSuccess) {
+            linMd->release();
+            logUbwcErr(4u,prepRc,req.linear_va,req.shadow_handle);
+            return kIOReturnBadArgument;
+        }
+        IOByteCount segLen=0;
+        const addr64_t linearPa0=linMd->getPhysicalSegment(0,&segLen,kIOMemoryMapperNone);
+        (void)linMd->complete();
+        linMd->release();
+        if(!linearPa0 || (linearPa0&0xfffULL) || segLen<4096) {
+            logUbwcErr(5u,kIOReturnBadArgument,linearPa0,segLen);
+            return kIOReturnBadArgument;
+        }
+        IOLock *lkChk=ensureUbwcLock();
+        if(!lkChk)return kIOReturnNoMemory;
+        IOLockLock(lkChk);
+        const bool isDpu=nt01UbwcIsDpuPa0Locked(linearPa0);
+        IOLockUnlock(lkChk);
+        if(!isDpu) {
+            Nt01UbwcRegOut rep{0u,0u};
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+
+        static constexpr unsigned kMaxDpuPages=8192u;
+        uint64_t *tmpPages=static_cast<uint64_t *>(IOMallocData(size_t(kMaxDpuPages)*sizeof(uint64_t)));
+        if(!tmpPages) {
+            logUbwcErr(6u,kIOReturnNoMemory,req.linear_va,req.shadow_handle);
+            return kIOReturnNoMemory;
+        }
+
+        IOBufferMemoryDescriptor *shDesc=nullptr;
+        NativeAdrenoPoolGrant *shGrant=nullptr;
+        unsigned pageCount=0;
+        IOReturn st=kIOReturnNotReady;
+        unsigned failStage=0;
+
+        lockTimed(lockWait);
+        if(acquireCoreRefLocked()) {
+            const bool aliveNow=live_ && !closing_ && core_;
+            if(aliveNow) {
+                NativeAdrenoAbiBoCpuMap cmReq{req.shadow_handle};
+                NativeAdrenoAbiBoCpuMapReply cmRep{};
+                st=core_->cpuMap(&cmReq,&cmRep);
+                if(st!=kIOReturnSuccess) {
+                    failStage=7u;
+                } else {
+                    NativeAdrenoMemory *shMem=core_->memoryForToken(cmRep.token);
+                    const uint64_t needBytes=uint64_t(req.data_offset)+uint64_t(req.data_pitch)*uint64_t(req.height);
+                    if(!shMem || !shMem->backed() || !shMem->spanCount() ||
+                       shMem->bytes()>uint64_t(kMaxDpuPages)*4096ULL || needBytes>shMem->bytes()) {
+                        st=kIOReturnBadArgument;
+                        failStage=8u;
+                    } else {
+                        const NativeAdrenoPhysicalSpan *spans=shMem->spans();
+                        const size_t spanCnt=shMem->spanCount();
+                        bool spanOk=true;
+                        for(size_t si=0;si<spanCnt && spanOk;++si) {
+                            const uint64_t phys=spans[si].physical;
+                            const uint64_t bytes=spans[si].bytes;
+                            if(!phys || (phys&0xfffULL) || !bytes || (bytes&0xfffULL)) {spanOk=false;break;}
+                            for(uint64_t off=0;off<bytes;off+=4096ULL) {
+                                if(pageCount>=kMaxDpuPages){spanOk=false;break;}
+                                tmpPages[pageCount++]=phys+off;
+                            }
+                        }
+                        if(!spanOk || !pageCount || uint64_t(pageCount)*4096ULL<needBytes) {
+                            st=kIOReturnBadArgument;
+                            failStage=9u;
+                        } else if(shMem->descriptor()) {
+                            shDesc=shMem->descriptor();
+                            shDesc->retain();
+                        } else if(shMem->poolGrant()) {
+                            shGrant=shMem->poolGrant();
+                            NativeAdrenoPoolRetain(shGrant);
+                        } else {
+                            st=kIOReturnUnsupported;
+                            failStage=10u;
+                        }
+                    }
+                    NativeAdrenoAbiBoCpuUnmap cuReq{req.shadow_handle,cmRep.token,0};
+                    (void)core_->cpuUnmap(&cuReq);
+                }
+            } else {
+                failStage=11u;
+            }
+            releaseCoreRefLocked();
+        } else {
+            failStage=12u;
+        }
+        unlockTimed(lockWait);
+
+        if(st!=kIOReturnSuccess) {
+            logUbwcErr(failStage,st,req.linear_va,req.shadow_handle);
+            if(shDesc)shDesc->release();
+            if(shGrant)NativeAdrenoPoolRelease(shGrant);
+            IOFreeData(tmpPages,size_t(kMaxDpuPages)*sizeof(uint64_t));
+            return st;
+        }
+        const IOReturn shPrepRc=shDesc?shDesc->prepare():kIOReturnSuccess;
+        if(shPrepRc!=kIOReturnSuccess) {
+            logUbwcErr(13u,shPrepRc,req.linear_va,req.shadow_handle);
+            shDesc->release();
+            IOFreeData(tmpPages,size_t(kMaxDpuPages)*sizeof(uint64_t));
+            return kIOReturnNoMemory;
+        }
+        Nt01UbwcHold *hold=static_cast<Nt01UbwcHold *>(IOMallocZero(sizeof(Nt01UbwcHold)));
+        uint64_t *exactPages=hold?static_cast<uint64_t *>(IOMallocData(size_t(pageCount)*sizeof(uint64_t))):nullptr;
+        if(!hold || !exactPages) {
+            if(exactPages)IOFreeData(exactPages,size_t(pageCount)*sizeof(uint64_t));
+            if(hold)IOFree(hold,sizeof(Nt01UbwcHold));
+            if(shDesc){(void)shDesc->complete();shDesc->release();}
+            if(shGrant)NativeAdrenoPoolRelease(shGrant);
+            IOFreeData(tmpPages,size_t(kMaxDpuPages)*sizeof(uint64_t));
+            return kIOReturnNoMemory;
+        }
+        memcpy(exactPages,tmpPages,size_t(pageCount)*sizeof(uint64_t));
+        IOFreeData(tmpPages,size_t(kMaxDpuPages)*sizeof(uint64_t));
+        hold->refcnt=1;
+        hold->page_count=pageCount;
+        hold->desc=shDesc;
+        hold->grant=shGrant;
+        hold->pages=exactPages;
+
+        IOLock *lk=ensureUbwcLock();
+        if(!lk) {
+            nt01UbwcHoldRelease(hold);
+            return kIOReturnNoMemory;
+        }
+        Nt01UbwcHold *oldHold=nullptr;
+        uint32_t newGen=0;
+        IOLockLock(lk);
+        if(!__atomic_load_n(&live_,__ATOMIC_ACQUIRE)) {
+            IOLockUnlock(lk);
+            nt01UbwcHoldRelease(hold);
+            return kIOReturnNotReady;
+        }
+        int pick=-1;
+        int freeIdx=-1;
+        int oldestIdx=0;
+        for(unsigned i=0;i<kNt01UbwcMaxEntries;++i) {
+            if(gUbwcEntries[i].used) {
+                if(gUbwcEntries[i].linear_pa0==linearPa0 ||
+                   (gUbwcEntries[i].owner==this && gUbwcEntries[i].linear_va==req.linear_va)) {
+                    pick=int(i);
+                    break;
+                }
+                if(!gUbwcEntries[oldestIdx].used || int32_t(gUbwcEntries[i].gen-gUbwcEntries[oldestIdx].gen)<0)
+                    oldestIdx=int(i);
+            } else if(freeIdx<0) {
+                freeIdx=int(i);
+            }
+        }
+        if(pick<0)pick=(freeIdx>=0)?freeIdx:oldestIdx;
+        if(gUbwcEntries[pick].used)oldHold=gUbwcEntries[pick].hold;
+        newGen=++gUbwcGenSeq;
+        if(!newGen)newGen=++gUbwcGenSeq;
+        gUbwcEntries[pick]={true,this,req.linear_va,linearPa0,req.data_offset,req.data_pitch,
+                            req.meta_offset,req.meta_pitch,newGen,hold};
+        IOLockUnlock(lk);
+        nt01UbwcHoldRelease(oldHold);
+
+        IOLog("NT01_ADRENO_UBWC_REG pa0=0x%llx pages=%u data=%u/%u meta=%u/%u dim=%ux%u gen=%u\n",
+              static_cast<unsigned long long>(linearPa0),pageCount,req.data_offset,req.data_pitch,
+              req.meta_offset,req.meta_pitch,req.width,req.height,newGen);
+        Nt01UbwcRegOut rep{1u,newGen};
+        memcpy(output,&rep,sizeof(rep));
+        return kIOReturnSuccess;
+    }
+    if(method==NativeAdrenoXprocUbwcMethod) {
+        auto logXprocErr=[](unsigned stage,IOReturn errSt,uint64_t va,uint64_t h) {
+            static uint32_t sXErrLog=0;
+            if(__atomic_fetch_add(&sXErrLog,1u,__ATOMIC_RELAXED)<8u) {
+                IOLog("NT01_XPROC_UBWC_ERR stage=%u st=0x%x va=0x%llx h=%llu\n",
+                      stage,unsigned(errSt),static_cast<unsigned long long>(va),
+                      static_cast<unsigned long long>(h));
+            }
+        };
+        if(!input || input_size!=sizeof(Nt01XprocUbwcIn) || !output || output_size!=sizeof(Nt01XprocUbwcOut)) {
+            logXprocErr(1u,kIOReturnBadArgument,input_size,output_size);
+            return kIOReturnBadArgument;
+        }
+        unsigned xprocUbwc=1u;PE_parse_boot_argn("xproc-ubwc",&xprocUbwc,sizeof(xprocUbwc));
+        if(xprocUbwc==0u) {
+            Nt01XprocUbwcOut rep{};
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        Nt01XprocUbwcIn req{};
+        memcpy(&req,input,sizeof(req));
+        auto pinLinearPa0=[&](uint64_t va,addr64_t *paOut)->IOReturn {
+            *paOut=0;
+            if(!va || (va&0xfffULL))return kIOReturnBadArgument;
+            const IOOptionBits mdOpts=static_cast<IOOptionBits>(kIODirectionOut)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
+            IOMemoryDescriptor *linMd=IOMemoryDescriptor::withAddressRange(mach_vm_address_t(va),4096,mdOpts,current_task());
+            if(!linMd)return kIOReturnBadArgument;
+            const IOReturn pRc=linMd->prepare();
+            if(pRc!=kIOReturnSuccess){linMd->release();return pRc;}
+            IOByteCount segLen=0;
+            const addr64_t pa0=linMd->getPhysicalSegment(0,&segLen,kIOMemoryMapperNone);
+            (void)linMd->complete();
+            linMd->release();
+            if(!pa0 || (pa0&0xfffULL) || segLen<4096)return kIOReturnBadArgument;
+            *paOut=pa0;
+            return kIOReturnSuccess;
+        };
+        if(req.op==kNt01XprocOpUnregister) {
+            nt01XprocUbwcUnregisterOwner(this,req.linear_va,req.linear_va!=0ULL);
+            Nt01XprocUbwcOut rep{};
+            rep.accepted=1u;
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        if(req.op==kNt01XprocOpUpdateSeed) {
+            if(!req.linear_va)return kIOReturnBadArgument;
+            IOLock *lk=ensureXprocUbwcLock();
+            if(!lk)return kIOReturnNoMemory;
+            Nt01XprocUbwcOut rep{};
+            IOLockLock(lk);
+            for(unsigned i=0;i<kNt01XprocUbwcMaxEntries;++i) {
+                Nt01XprocUbwcEntry &e=gXprocUbwc[i];
+                if(e.used && e.owner==this && e.linear_va==req.linear_va) {
+                    e.ios_seed=req.ios_seed;
+                    uint32_t gNext=++gXprocGenSeq;
+                    if(!gNext)gNext=++gXprocGenSeq;
+                    e.gen=gNext;
+                    rep.accepted=1u;
+                    rep.gen=e.gen;
+                    rep.ios_seed=e.ios_seed;
+                    rep.base_fmt=e.base_fmt;
+                    break;
+                }
+            }
+            IOLockUnlock(lk);
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        if(req.op==kNt01XprocOpRegister) {
+            if(!req.linear_va || (req.linear_va&0xfffULL) || !req.shadow_handle ||
+               !req.data_pitch || !req.meta_pitch || !req.width || !req.height || !req.base_fmt) {
+                logXprocErr(2u,kIOReturnBadArgument,req.linear_va,req.shadow_handle);
+                return kIOReturnBadArgument;
+            }
+            addr64_t linearPa0=0;
+            const IOReturn paRc=pinLinearPa0(req.linear_va,&linearPa0);
+            if(paRc!=kIOReturnSuccess) {
+                logXprocErr(3u,paRc,req.linear_va,req.shadow_handle);
+                return kIOReturnBadArgument;
+            }
+            IOBufferMemoryDescriptor *shDesc=nullptr;
+            NativeAdrenoPhysicalSpan *spansCopy=nullptr;
+            size_t spanCnt=0;
+            size_t shBytes=0;
+            bool shWc=false;
+            IOReturn st=kIOReturnNotReady;
+            unsigned failStage=0;
+            lockTimed(lockWait);
+            if(acquireCoreRefLocked()) {
+                const bool aliveNow=live_ && !closing_ && core_;
+                if(aliveNow) {
+                    NativeAdrenoAbiBoCpuMap cmReq{req.shadow_handle};
+                    NativeAdrenoAbiBoCpuMapReply cmRep{};
+                    st=core_->cpuMap(&cmReq,&cmRep);
+                    if(st!=kIOReturnSuccess) {
+                        failStage=4u;
+                    } else {
+                        NativeAdrenoMemory *shMem=core_->memoryForToken(cmRep.token);
+                        const uint64_t needBytes=uint64_t(req.data_offset)+uint64_t(req.data_pitch)*uint64_t(req.height);
+                        if(!shMem || !shMem->backed() || !shMem->spanCount() || !shMem->descriptor() ||
+                           needBytes>shMem->bytes()) {
+                            st=shMem && !shMem->descriptor()?kIOReturnUnsupported:kIOReturnBadArgument;
+                            failStage=5u;
+                        } else {
+                            spanCnt=shMem->spanCount();
+                            shBytes=shMem->bytes();
+                            shWc=shMem->writeCombined();
+                            spansCopy=IONewData(NativeAdrenoPhysicalSpan,spanCnt);
+                            if(!spansCopy) {
+                                st=kIOReturnNoMemory;
+                                failStage=6u;
+                            } else {
+                                memcpy(spansCopy,shMem->spans(),spanCnt*sizeof(NativeAdrenoPhysicalSpan));
+                                shDesc=shMem->descriptor();
+                                shDesc->retain();
+                            }
+                        }
+                        NativeAdrenoAbiBoCpuUnmap cuReq{req.shadow_handle,cmRep.token,0};
+                        (void)core_->cpuUnmap(&cuReq);
+                    }
+                } else {
+                    failStage=7u;
+                }
+                releaseCoreRefLocked();
+            } else {
+                failStage=8u;
+            }
+            unlockTimed(lockWait);
+            if(st!=kIOReturnSuccess) {
+                logXprocErr(failStage,st,req.linear_va,req.shadow_handle);
+                if(shDesc)shDesc->release();
+                if(spansCopy)IODeleteData(spansCopy,NativeAdrenoPhysicalSpan,spanCnt);
+                return st;
+            }
+            const IOReturn shPrepRc=shDesc->prepare();
+            if(shPrepRc!=kIOReturnSuccess) {
+                logXprocErr(9u,shPrepRc,req.linear_va,req.shadow_handle);
+                shDesc->release();
+                IODeleteData(spansCopy,NativeAdrenoPhysicalSpan,spanCnt);
+                return kIOReturnNoMemory;
+            }
+            Nt01XprocUbwcHold *hold=static_cast<Nt01XprocUbwcHold *>(IOMallocZero(sizeof(Nt01XprocUbwcHold)));
+            if(!hold) {
+                (void)shDesc->complete();
+                shDesc->release();
+                IODeleteData(spansCopy,NativeAdrenoPhysicalSpan,spanCnt);
+                return kIOReturnNoMemory;
+            }
+            hold->refcnt=1;
+            hold->bytes=shBytes;
+            hold->span_count=spanCnt;
+            hold->write_combined=shWc;
+            hold->desc=shDesc;
+            hold->spans=spansCopy;
+            IOLock *lk=ensureXprocUbwcLock();
+            if(!lk) {
+                nt01XprocHoldRelease(hold);
+                return kIOReturnNoMemory;
+            }
+            Nt01XprocUbwcHold *oldHold=nullptr;
+            uint32_t newGen=0;
+            IOLockLock(lk);
+            if(!__atomic_load_n(&live_,__ATOMIC_ACQUIRE)) {
+                IOLockUnlock(lk);
+                nt01XprocHoldRelease(hold);
+                return kIOReturnNotReady;
+            }
+            int pick=-1,freeIdx=-1,oldestIdx=0;
+            for(unsigned i=0;i<kNt01XprocUbwcMaxEntries;++i) {
+                if(gXprocUbwc[i].used) {
+                    if(gXprocUbwc[i].linear_pa0==linearPa0 ||
+                       (gXprocUbwc[i].owner==this && gXprocUbwc[i].linear_va==req.linear_va)) {
+                        pick=int(i);
+                        break;
+                    }
+                    if(!gXprocUbwc[oldestIdx].used || int32_t(gXprocUbwc[i].gen-gXprocUbwc[oldestIdx].gen)<0)
+                        oldestIdx=int(i);
+                } else if(freeIdx<0) {
+                    freeIdx=int(i);
+                }
+            }
+            if(pick<0)pick=(freeIdx>=0)?freeIdx:oldestIdx;
+            if(gXprocUbwc[pick].used)oldHold=gXprocUbwc[pick].hold;
+            newGen=++gXprocGenSeq;
+            if(!newGen)newGen=++gXprocGenSeq;
+            gXprocUbwc[pick]={true,this,req.linear_va,linearPa0,req.data_offset,req.data_pitch,
+                              req.meta_offset,req.meta_pitch,req.width,req.height,req.base_fmt,
+                              req.ios_seed,newGen,hold};
+            IOLockUnlock(lk);
+            nt01XprocHoldRelease(oldHold);
+            static uint32_t sXRegLog=0;
+            if(__atomic_fetch_add(&sXRegLog,1u,__ATOMIC_RELAXED)<8u) {
+                char caller[20]={};proc_selfname(caller,sizeof caller);
+                IOLog("NT01_XPROC_UBWC_REG proc=%s pa0=0x%llx bytes=%zu spans=%zu dim=%ux%u fmt=%u seed=%u gen=%u\n",
+                      caller,static_cast<unsigned long long>(linearPa0),shBytes,spanCnt,
+                      req.width,req.height,req.base_fmt,req.ios_seed,newGen);
+            }
+            Nt01XprocUbwcOut rep{};
+            rep.accepted=1u;
+            rep.gen=newGen;
+            rep.ios_seed=req.ios_seed;
+            rep.base_fmt=req.base_fmt;
+            rep.bytes=shBytes;
+            rep.data_offset=req.data_offset;
+            rep.data_pitch=req.data_pitch;
+            rep.meta_offset=req.meta_offset;
+            rep.meta_pitch=req.meta_pitch;
+            rep.width=req.width;
+            rep.height=req.height;
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        if(req.op==kNt01XprocOpLookupImport) {
+            char caller[20]={};proc_selfname(caller,sizeof caller);
+            if(!isRenderServer(caller,sizeof caller)) {
+                logXprocErr(10u,kIOReturnNotPermitted,req.linear_va,0ULL);
+                return kIOReturnNotPermitted;
+            }
+            addr64_t linearPa0=0;
+            const IOReturn paRc=pinLinearPa0(req.linear_va,&linearPa0);
+            if(paRc!=kIOReturnSuccess) {
+                Nt01XprocUbwcOut rep{};
+                memcpy(output,&rep,sizeof(rep));
+                return kIOReturnSuccess;
+            }
+            IOLock *lk=ensureXprocUbwcLock();
+            if(!lk)return kIOReturnNoMemory;
+            Nt01XprocUbwcEntry snap{};
+            Nt01XprocUbwcHold *hold=nullptr;
+            IOLockLock(lk);
+            for(unsigned i=0;i<kNt01XprocUbwcMaxEntries;++i) {
+                Nt01XprocUbwcEntry &e=gXprocUbwc[i];
+                if(e.used && e.linear_pa0==linearPa0 && e.hold) {
+                    snap=e;
+                    if(req.shadow_handle!=0ULL && uint32_t(req.shadow_handle)==e.gen) {
+                        IOLockUnlock(lk);
+                        Nt01XprocUbwcOut rep{};
+                        rep.accepted=1u;
+                        rep.gen=snap.gen;
+                        rep.ios_seed=snap.ios_seed;
+                        rep.base_fmt=snap.base_fmt;
+                        rep.handle=0ULL;
+                        rep.bytes=e.hold->bytes;
+                        rep.data_offset=snap.data_off;
+                        rep.data_pitch=snap.data_pitch;
+                        rep.meta_offset=snap.meta_off;
+                        rep.meta_pitch=snap.meta_pitch;
+                        rep.width=snap.width;
+                        rep.height=snap.height;
+                        memcpy(output,&rep,sizeof(rep));
+                        return kIOReturnSuccess;
+                    }
+                    __atomic_fetch_add(&e.hold->refcnt,1,__ATOMIC_ACQ_REL);
+                    hold=e.hold;
+                    break;
+                }
+            }
+            IOLockUnlock(lk);
+            if(!hold || !hold->desc || !hold->spans || !hold->span_count) {
+                if(hold)nt01XprocHoldRelease(hold);
+                Nt01XprocUbwcOut rep{};
+                memcpy(output,&rep,sizeof(rep));
+                return kIOReturnSuccess;
+            }
+            NativeAdrenoPhysicalSpan *spanCopy=IONewData(NativeAdrenoPhysicalSpan,hold->span_count);
+            if(!spanCopy) {
+                nt01XprocHoldRelease(hold);
+                return kIOReturnNoMemory;
+            }
+            memcpy(spanCopy,hold->spans,hold->span_count*sizeof(NativeAdrenoPhysicalSpan));
+            lockTimed(lockWait);
+            const bool aliveNow=live_ && !closing_ && core_;
+            const uint64_t limit=aliveNow?core_->boLimit():0;
+            const unsigned bits=aliveNow?core_->outputBits():0;
+            unlockTimed(lockWait);
+            const uint64_t holdBytes=uint64_t(hold->bytes);
+            if(!aliveNow || !bits || !holdBytes || (holdBytes&4095) || holdBytes>limit) {
+                logXprocErr(11u,kIOReturnBadArgument,req.linear_va,holdBytes);
+                IODeleteData(spanCopy,NativeAdrenoPhysicalSpan,hold->span_count);
+                nt01XprocHoldRelease(hold);
+                Nt01XprocUbwcOut rep{};
+                memcpy(output,&rep,sizeof(rep));
+                return kIOReturnSuccess;
+            }
+            hold->desc->retain();
+            const IOReturn impPrepRc=hold->desc->prepare();
+            if(impPrepRc!=kIOReturnSuccess) {
+                logXprocErr(12u,impPrepRc,req.linear_va,holdBytes);
+                hold->desc->release();
+                IODeleteData(spanCopy,NativeAdrenoPhysicalSpan,hold->span_count);
+                nt01XprocHoldRelease(hold);
+                Nt01XprocUbwcOut rep{};
+                memcpy(output,&rep,sizeof(rep));
+                return kIOReturnSuccess;
+            }
+            Nt01PreparedImport prep{};
+            prep.task=current_task();
+            prep.address=0x10000ULL;
+            prep.bytes=size_t(holdBytes);
+            prep.bits=bits;
+            prep.imported=hold->desc;
+            prep.spans=spanCopy;
+            prep.span_count=hold->span_count;
+            prep.span_capacity=hold->span_count;
+            prep.read_only=true;
+            prep.owner_uncached=hold->write_combined;
+            prep.status=kIOReturnSuccess;
+            NativeAdrenoAbiBoImport impReq{0x10000ULL,holdBytes};
+            NativeAdrenoAbiBoAllocReply impRep{};
+            lockTimed(lockWait);
+            nt01_adreno_offer_prepared_import(&prep);
+            const IOReturn impSt=(live_ && !closing_ && core_)?core_->importBo(&impReq,current_task(),&impRep):kIOReturnNotReady;
+            nt01_adreno_offer_prepared_import(nullptr);
+            unlockTimed(lockWait);
+            nt01_adreno_discard_import(&prep);
+            nt01XprocHoldRelease(hold);
+            if(impSt!=kIOReturnSuccess || !impRep.handle) {
+                logXprocErr(13u,impSt,req.linear_va,holdBytes);
+                Nt01XprocUbwcOut rep{};
+                memcpy(output,&rep,sizeof(rep));
+                return kIOReturnSuccess;
+            }
+            static uint32_t sXImpLog=0;
+            if(__atomic_fetch_add(&sXImpLog,1u,__ATOMIC_RELAXED)<8u) {
+                IOLog("NT01_XPROC_UBWC_IMP pa0=0x%llx h=%llu bytes=%llu dim=%ux%u fmt=%u seed=%u gen=%u\n",
+                      static_cast<unsigned long long>(linearPa0),static_cast<unsigned long long>(impRep.handle),
+                      static_cast<unsigned long long>(holdBytes),snap.width,snap.height,snap.base_fmt,
+                      snap.ios_seed,snap.gen);
+            }
+            Nt01XprocUbwcOut rep{};
+            rep.accepted=1u;
+            rep.gen=snap.gen;
+            rep.ios_seed=snap.ios_seed;
+            rep.base_fmt=snap.base_fmt;
+            rep.handle=impRep.handle;
+            rep.bytes=holdBytes;
+            rep.data_offset=snap.data_off;
+            rep.data_pitch=snap.data_pitch;
+            rep.meta_offset=snap.meta_off;
+            rep.meta_pitch=snap.meta_pitch;
+            rep.width=snap.width;
+            rep.height=snap.height;
+            memcpy(output,&rep,sizeof(rep));
+            return kIOReturnSuccess;
+        }
+        logXprocErr(14u,kIOReturnBadArgument,req.op,0ULL);
+        return kIOReturnBadArgument;
+    }
     if(method==NativeAdrenoExportMethod) {
         struct Piece {uint32_t generation,total,offset,bytes;};
         char caller[20]={};proc_selfname(caller,sizeof caller);
@@ -1461,7 +2349,7 @@ IOReturn AGXDeviceUserClient::action(OSObject *target,void *,IOExternalMethodArg
 IOReturn AGXDeviceUserClient::externalMethod(uint32_t selector,IOExternalMethodArguments *arguments,
     IOExternalMethodDispatch *,OSObject *target,void *reference)
 {
-    if(selector==NativeGpuTraceMethod && arguments)
+    if((selector==NativeGpuTraceMethod || selector==NativeAdrenoUbwcRegMethod || selector==NativeAdrenoXprocUbwcMethod) && arguments)
         return run(selector,arguments->structureInput,arguments->structureInputSize,
                    arguments->structureOutput,arguments->structureOutputSize);
     /* One entry per ABI method; sizes are the exact wire records. */
@@ -1610,6 +2498,10 @@ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t own
         native_adreno_open_log_count=native_adreno_open_log_count+1;
     }
     if(type==NativeAdrenoHandoffOpenType) {
+        if(owningTask!=kernel_task && (macf || resolver!=uint32_t(kIOReturnSuccess))) {
+            connection->setProperty("NativeSandboxGrant",kOSBooleanTrue);
+        }
+        connection->setProperty("IOUserClientDefaultLocking",kOSBooleanFalse);
         connection->setHandoffOnly();
         *handler=connection;
         return kIOReturnSuccess;

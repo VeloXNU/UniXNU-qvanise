@@ -283,7 +283,7 @@ static void probeGxAndHwsched(HandshakeIO &io, unsigned seq){
 
     NativeAdrenoMemory sqeMem, aqeMem, coldMem, ibMem, scratchMem, ctxqMem;
     uint64_t sqeH=0, aqeH=0, coldH=0, ibH=0, scrH=0, ctxqH=0;
-    constexpr uint32_t ctxqGmuVa=0x60400000u;
+    constexpr uint32_t ctxqGmuVa=0x64000000u;
     uint32_t ctxqMappedVa=0u;
     uint64_t sqeVa=0, aqeVa=0, coldVa=0, ibVa=0, scrVa=0;
     bool cleanTeardown=true;
@@ -953,7 +953,20 @@ static void requestWarmboot(HandshakeIO &io){
             if(!ok || tableTrace[19])break;
             coreTrace[19]|=1u<<i;
         }
-        if(coreTrace[19]==3u)captureStart(io,next);
+        if(coreTrace[19]==3u){
+            Nt01Hwsched::gHwPreemptActive=false;
+            unsigned hwPreemptVal=5u; // bit[1:0]=LEVEL(1), bit[2]=USES_GMEM(1), bit[3]=SKIP_SAVE_RESTORE(0); 0xffffffffu=disable
+            PE_parse_boot_argn("nt01-hw-preempt",&hwPreemptVal,sizeof(hwPreemptVal));
+            if(hwPreemptVal!=0xffffffffu){
+                const uint32_t preemptMsg[4]={0x40bu,2u,1u,hwPreemptVal};
+                for(unsigned j=14;j<20;j++)tableTrace[j]=0;
+                const bool pOk=sendHfiTable(io,preemptMsg,4u,next++,14u);
+                Nt01Hwsched::gHwPreemptActive=pOk && ((tableTrace[17]|(tableTrace[19]<<16))==0u);
+                IOLog("NT01_GMU_PREEMPT val=0x%x ok=%u hdr=0x%x err=0x%x\n",
+                      hwPreemptVal, unsigned(pOk), tableTrace[15], tableTrace[17]|(tableTrace[19]<<16));
+            }
+            captureStart(io,next);
+        }
     }
     if(!pumpEvidence[0]){memcpy(tableTrace,featureSnapshot,sizeof(featureSnapshot));publishHfiTables(0x100+done);}
 }

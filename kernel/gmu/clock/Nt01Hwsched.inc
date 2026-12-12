@@ -1,4 +1,12 @@
 #include "../../package/Nt01SensorOptions.h"
+extern "C" struct processor *cpu_to_processor(int cpu) __attribute__((weak_import));
+extern "C" struct processor *thread_bind(struct processor *processor) __attribute__((weak_import));
+extern "C" void proc_selfname(char *buf, int size) __attribute__((weak_import));
+extern "C" volatile uint64_t native_adreno_vm_phase_us[2][8];
+extern "C" volatile uint64_t native_adreno_vm_kind_us[5][3];
+extern "C" volatile uint32_t native_adreno_vm_preflight_fast[3];
+extern "C" volatile uint32_t native_adreno_pool_stats_uncached[2];
+extern "C" volatile uint32_t native_touch_hid_reports __attribute__((weak_import));
 #include "Nt01PanelBrightness.inc"
 #include "Nt01HallInputs.inc"
 class Nt01VirtualBacklight : public IOService {
@@ -102,14 +110,18 @@ public:
                 value->release();
             }
         }
-        OSDictionary *calibration = OSDictionary::withCapacity(6);
+        OSDictionary *calibration = OSDictionary::withCapacity(10);
         if (!calibration) return;
-        const struct { const char *key; uint32_t nits; } fields[] = {
+        const struct { const char *key; uint32_t value; } fields[] = {
+            {"current-for-max-backlight", 20u},
+            {"current-for-mid-backlight", 10u},
+            {"hardware-max-current-limit", 25u},
             {"lMinProduct", kMinNits}, {"lMidProduct", kMidNits}, {"lMaxProduct", kMaxNits},
-            {"lMinPanel", kMinNits},   {"lMidPanel", kMidNits},   {"lMaxPanel", kMaxNits}
+            {"lMinPanel", kMinNits},   {"lMidPanel", kMidNits},   {"lMaxPanel", kMaxNits},
+            {"milliAmps2NitsScaleFactor", 25u}
         };
         for (const auto &field : fields) {
-            if (OSNumber *number = OSNumber::withNumber(static_cast<uint64_t>(field.nits) << 16, 32)) {
+            if (OSNumber *number = OSNumber::withNumber(static_cast<uint64_t>(field.value) << 16, 32)) {
                 calibration->setObject(field.key, number);
                 number->release();
             }
@@ -245,6 +257,7 @@ extern "C" volatile uint32_t nt01_hw_split_stats[4] = {};
 extern "C" volatile uint64_t nt01_hw_prof[12] = {};
 extern "C" volatile uint32_t nt01_hw_pace_stats[3] = {};
 extern "C" volatile uint64_t nt01_hw_split_gpu[6] = {};
+extern "C" volatile uint64_t nt01_hw_preempt_stats[6] = {};
 extern "C" {
     extern int (*native_adreno_cached_read32)(uint64_t physical, uint32_t *value);
     void native_adreno_hwsched_wake(void) __attribute__((weak_import));
@@ -279,11 +292,11 @@ static int hwCachedRead32(uint64_t physical, uint32_t *out) {
 
 static constexpr unsigned kMaxCtx = 64u;
 static constexpr unsigned kMaxJobs = 256u;
-static constexpr uint32_t kCtxqGmuBase = 0x60410000u;
+static constexpr uint32_t kCtxqGmuBase = 0x64010000u;
 
 struct HwCtx {
     NativeAdrenoVm *vm = nullptr;
-    uint32_t ctxId = 0, asid = 0, ctxqGmuVa = 0, nextTs = 0, retiredTs = 0, badTs = 0;
+    uint32_t ctxId = 0, asid = 0, ctxqGmuVa = 0, rbIdx = 0, nextTs = 0, retiredTs = 0, badTs = 0;
     uint64_t ptRoot = 0, sop = 0, eop = 0, ctxqHandle = 0;
     uint64_t lastIb0Va = 0;
     uint32_t lastIb0Bytes = 0, lastIbCount = 0;
@@ -293,6 +306,8 @@ struct HwCtx {
     volatile uint32_t *ctxqHdr = nullptr;
     uint32_t ctxqWr = 0, ctxqCachedRd = 0;
     bool active = false, bad = false;
+    bool procNamed = false, isSpringBoard = false;
+    char procName[24]{};
     uint32_t avgDurUs = 0;
     uint32_t peakDurUs = 0;
     uint64_t lastRetireUs = 0;
@@ -304,7 +319,8 @@ struct HwJob {
     uint64_t queue = 0, submitUs = 0;
     NativeAdrenoVm *vm = nullptr;
     uint64_t handles[NativeAdrenoSubmitMaxBuffers]{};
-    bool active = false, isServer = false, isBg = false;
+    bool active = false, isServer = false, isBg = false, bgInFlightAtSub = false;
+    uint32_t bgFenceAtSub = 0;
 };
 
 static HandshakeIO gIo{};
@@ -313,6 +329,7 @@ static volatile uint32_t *gAo = nullptr;
 static uint32_t gSeq = 0;
 static uint32_t gNextCtxId = 2u;
 static uint32_t gNextCtxqPage = 0;
+static bool gHwPreemptActive = false;
 struct SubmitScratch {
     uint64_t handles[NativeAdrenoSubmitMaxBuffers];
     uint32_t pkt[8 + 3 * 80];
@@ -340,6 +357,8 @@ static NativeAdrenoVm *volatile gServerVm = nullptr;
 static volatile uint32_t gServerInFlight = 0u;
 static volatile uint32_t gBgInFlight = 0u;
 static volatile uint64_t gLastServerSubmitUs = 0;
+static volatile uint64_t gLastFastServerSubmitUs = 0;
+static volatile uint32_t gFastServerStreak = 0u;
 static volatile uint64_t gLastServerRetireUs = 0;
 static volatile uint64_t gLastHeavyBgRetireUs = 0;
 static volatile uint64_t gLastHeavyBgSubmitUs = 0;
@@ -352,6 +371,37 @@ static bool gpuPaceEnabled() {
         sMode = (v == 0u) ? 0 : 1;
     }
     return sMode == 1;
+}
+
+static bool gpuHwPrioEnabled() {
+    static int sMode = -1;
+    if (sMode < 0) {
+        unsigned v = 1u;
+        PE_parse_boot_argn("nt01-gpu-hwprio", &v, sizeof(v));
+        sMode = (v == 0u) ? 0 : 1;
+    }
+    return sMode == 1;
+}
+
+static uint32_t gpuPreemptStyle() {
+    static int sStyle = -1;
+    if (sStyle < 0) {
+        unsigned v = 2u; // 0=DEFAULT, 1=RINGBUFFER, 2=FINEGRAIN (KGSL_CONTEXT_PREEMPT_STYLE_FINEGRAIN)
+        PE_parse_boot_argn("nt01-gpu-preempt", &v, sizeof(v));
+        if (v > 2u) v = 2u;
+        sStyle = int(v);
+    }
+    return uint32_t(sStyle);
+}
+
+static bool gpuSbNoPace() {
+    static int sVal = -1;
+    if (sVal < 0) {
+        unsigned v = 1u;
+        PE_parse_boot_argn("nt01-sb-nopace", &v, sizeof(v));
+        sVal = (v != 0u) ? 1 : 0;
+    }
+    return sVal != 0;
 }
 
 static uint32_t gpuBgHeavyDurUs() {
@@ -371,12 +421,23 @@ static uint32_t gpuBgHeavyDurUs() {
 static uint32_t gpuBgHeavyIntervalUs() {
     static int sInt = -1;
     if (sInt < 0) {
-        unsigned v = 66000u; // ~15Hz heavy-bg cap while backboardd drives 120Hz; 0 disables
+        unsigned v = 30000u; // 30Hz heavy-bg pacing (25ms < 30ms < 33.33ms -> pure 30.0 FPS)
         PE_parse_boot_argn("nt01-bg-heavy-interval-us", &v, sizeof(v));
         if (v > 250000u) v = 250000u;
         sInt = int(v);
     }
     return uint32_t(sInt);
+}
+
+static uint32_t gpuBgBurstHoldUs() {
+    static int sHold = -1;
+    if (sHold < 0) {
+        unsigned v = 0u;
+        PE_parse_boot_argn("nt01-bg-burst-hold-ms", &v, sizeof(v));
+        if (v > 30000u) v = 30000u;
+        sHold = int(v * 1000u);
+    }
+    return uint32_t(sHold);
 }
 
 static uint32_t effectiveHeavyBgIntervalUs() {
@@ -406,30 +467,101 @@ static uint32_t ctxAvgDurUs(void *vmPtr) {
     return 0u;
 }
 
+static bool ctxIsSpringBoard(void *vmPtr) {
+    if (!vmPtr || !gCtxs) return false;
+    for (unsigned i = 0; i < kMaxCtx; ++i) {
+        if (gCtxs[i].active && gCtxs[i].vm == vmPtr) {
+            if (__atomic_load_n(&gCtxs[i].isSpringBoard, __ATOMIC_RELAXED)) return true;
+        }
+    }
+    return false;
+}
+
+static unsigned bbPinCpu() {
+    static int sCpu = -1;
+    if (sCpu < 0) {
+        unsigned v = 0u;
+        PE_parse_boot_argn("nt01-bb-pin-cpu", &v, sizeof(v));
+        sCpu = (v <= 7u) ? int(v) : 0;
+    }
+    return unsigned(sCpu);
+}
+
 static bool ctxIsHeavyBg(void *vmPtr, uint32_t heavyDur) {
     if (!vmPtr || !gCtxs || heavyDur == 0u) return false;
     for (unsigned i = 0; i < kMaxCtx; ++i) {
         if (gCtxs[i].active && gCtxs[i].vm == vmPtr) {
-            return __atomic_load_n(&gCtxs[i].avgDurUs, __ATOMIC_RELAXED) >= heavyDur ||
-                   __atomic_load_n(&gCtxs[i].peakDurUs, __ATOMIC_RELAXED) >= 3000u;
+            if (__atomic_load_n(&gCtxs[i].avgDurUs, __ATOMIC_RELAXED) >= heavyDur ||
+                __atomic_load_n(&gCtxs[i].peakDurUs, __ATOMIC_RELAXED) >= 3000u) {
+                return true;
+            }
         }
     }
     return false;
+}
+
+static uint32_t gLastTouchHidSeen = 0u;
+static uint64_t gLastTouchActivityUs = 0ULL;
+static bool touchBurstActive(uint64_t nowUs) {
+    if (&native_touch_hid_reports != nullptr) {
+        const uint32_t cur = __atomic_load_n(&native_touch_hid_reports, __ATOMIC_RELAXED);
+        const uint32_t prev = __atomic_load_n(&gLastTouchHidSeen, __ATOMIC_RELAXED);
+        if (cur != prev) {
+            __atomic_store_n(&gLastTouchHidSeen, cur, __ATOMIC_RELAXED);
+            __atomic_store_n(&gLastTouchActivityUs, nowUs, __ATOMIC_RELEASE);
+            return true;
+        }
+    }
+    const uint64_t lastT = __atomic_load_n(&gLastTouchActivityUs, __ATOMIC_ACQUIRE);
+    return (lastT != 0ULL && nowUs >= lastT && (nowUs - lastT) < 250000ULL);
 }
 
 static uint32_t bgPaceWaitUs(void *vmPtr, uint64_t nowUs, bool &isHeavyOut, uint32_t *effIntervalOut = nullptr) {
     isHeavyOut = false;
     const bool srvBusy = (__atomic_load_n(&gServerInFlight, __ATOMIC_ACQUIRE) > 0u);
     const bool bgBusy = (__atomic_load_n(&gBgInFlight, __ATOMIC_ACQUIRE) >= 1u);
+    const bool isSb = ctxIsSpringBoard(vmPtr);
+    if (isSb && gpuSbNoPace()) return 0u;
     const uint32_t heavyDur = gpuBgHeavyDurUs();
-    const uint32_t effInt = effectiveHeavyBgIntervalUs();
+    const uint32_t rawEffInt = effectiveHeavyBgIntervalUs();
+    const uint32_t effInt = (isSb && rawEffInt > 16666u) ? 16666u : rawEffInt;
+    const uint32_t holdUs = isSb ? 0u : gpuBgBurstHoldUs();
     if (effIntervalOut) *effIntervalOut = effInt;
+    const uint64_t burstWinUs = (holdUs > 0u) ? 150000ULL : 30000ULL;
     const uint64_t lastSrvSub = __atomic_load_n(&gLastServerSubmitUs, __ATOMIC_ACQUIRE);
-    const bool serverBurst = (lastSrvSub != 0ULL && nowUs >= lastSrvSub && (nowUs - lastSrvSub) < 30000ULL);
-    const bool isHeavy = (heavyDur > 0u && effInt > 0u && ctxIsHeavyBg(vmPtr, heavyDur) && serverBurst);
+    const uint64_t burstRefUs = (holdUs > 0u) ? __atomic_load_n(&gLastFastServerSubmitUs, __ATOMIC_ACQUIRE) : lastSrvSub;
+    const bool touchActive = (holdUs > 0u) && touchBurstActive(nowUs);
+    const bool serverBurst = touchActive || (burstRefUs != 0ULL && nowUs >= burstRefUs && (nowUs - burstRefUs) < burstWinUs);
+    const bool heavyCtx = (heavyDur > 0u && ctxIsHeavyBg(vmPtr, heavyDur));
+    const bool isHeavy = (heavyCtx && effInt > 0u && serverBurst);
     isHeavyOut = isHeavy;
     if (!isHeavy) {
+        if (heavyCtx && !isSb) {
+            const uint32_t targetInt = gpuBgHeavyIntervalUs();
+            if (targetInt > 0u) {
+                const uint64_t lastSub = __atomic_load_n(&gLastHeavyBgSubmitUs, __ATOMIC_ACQUIRE);
+                if (lastSub != 0ULL && nowUs >= lastSub && (nowUs - lastSub) < targetInt) {
+                    uint32_t waitUs = uint32_t(targetInt - (nowUs - lastSub));
+                    if (effIntervalOut) *effIntervalOut = targetInt;
+                    isHeavyOut = true;
+                    return waitUs;
+                }
+            }
+        }
         return (srvBusy || bgBusy) ? 1u : 0u;
+    }
+    if (holdUs > 0u) {
+        if (effIntervalOut) *effIntervalOut = holdUs;
+        uint64_t holdRefUs = burstRefUs;
+        if (touchActive) {
+            const uint64_t tUs = __atomic_load_n(&gLastTouchActivityUs, __ATOMIC_ACQUIRE);
+            if (tUs > holdRefUs) holdRefUs = tUs;
+        }
+        const uint64_t sinceSub = (nowUs >= holdRefUs) ? (nowUs - holdRefUs) : 0ULL;
+        uint32_t waitUs = (sinceSub < burstWinUs) ? uint32_t(burstWinUs - sinceSub) : 1000u;
+        if (waitUs > 25000u) waitUs = 25000u;
+        if ((srvBusy || bgBusy) && waitUs < 1000u) waitUs = 1000u;
+        return waitUs;
     }
     uint64_t lastHeavy = __atomic_load_n(&gLastHeavyBgSubmitUs, __ATOMIC_ACQUIRE);
     const uint64_t lastHeavyRet = __atomic_load_n(&gLastHeavyBgRetireUs, __ATOMIC_ACQUIRE);
@@ -799,11 +931,11 @@ static bool sendCtxqWrap(HwCtx &ctx, const uint32_t *packet, unsigned count) {
     hdr[6] = idx;
     ctx.ctxqWr = idx;
     __asm__ volatile("dsb sy" ::: "memory");
-    write(gIo.core + 0x194, 1u << 2);
+    write(gIo.core + 0x194, 1u << (2u + (ctx.rbIdx & 3u)));
     return true;
 }
 
-static IOReturn ensureCtx(NativeAdrenoVm *vm, uint16_t &slotOut) {
+static IOReturn ensureCtx(NativeAdrenoVm *vm, bool isServer, uint16_t &slotOut) {
     for (unsigned s = 0; s < kMaxCtx; ++s) {
         if (gCtxs[s].active && gCtxs[s].vm == vm) {
             slotOut = uint16_t(s);
@@ -838,6 +970,7 @@ static IOReturn ensureCtx(NativeAdrenoVm *vm, uint16_t &slotOut) {
     c.ptRoot = vm->ttbr0();
     c.asid = vm->asid();
     c.ctxqGmuVa = kCtxqGmuBase + ((gNextCtxqPage++) & 0xffu) * 4096u;
+    c.rbIdx = 0u;
     c.nextTs = 0;
     __atomic_store_n(&c.retiredTs, 0u, __ATOMIC_RELEASE);
     c.badTs = 0;
@@ -854,6 +987,14 @@ static IOReturn ensureCtx(NativeAdrenoVm *vm, uint16_t &slotOut) {
     __atomic_store_n(&c.avgDurUs, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&c.peakDurUs, 0u, __ATOMIC_RELAXED);
     c.lastRetireUs = 0;
+    c.procNamed = false;
+    c.isSpringBoard = false;
+    bzero(c.procName, sizeof(c.procName));
+    if (proc_selfname) proc_selfname(c.procName, sizeof(c.procName));
+    c.procName[sizeof(c.procName) - 1] = '\0';
+    const bool sb = (strncmp(c.procName, "SpringBoard", 11) == 0);
+    __atomic_store_n(&c.isSpringBoard, sb, __ATOMIC_RELEASE);
+    c.procNamed = true;
 
     IOReturn rc = c.ctxqMem.allocate(4096u, 36, false, 4096u);
     if (rc) return rc;
@@ -874,14 +1015,42 @@ static IOReturn ensureCtx(NativeAdrenoVm *vm, uint16_t &slotOut) {
         return rc ? rc : kIOReturnNoMemory;
     }
 
-    const uint32_t regCtx[7] = {
-        0x780u, c.ctxId, 1u << 5, uint32_t(c.ptRoot), uint32_t(c.ptRoot >> 32), c.asid, startStore->bank()
+    const bool hwPrio = gpuHwPrioEnabled();
+    const uint32_t prio = isServer ? 1u : (sb ? 6u : 12u);
+    const uint32_t pStyle = hwPrio ? gpuPreemptStyle() : 0u;
+    uint32_t ctxFlags = (1u << 5) |
+                        (hwPrio ? ((prio & 0xfu) << 12) : 0u) |
+                        ((pStyle & 0x7u) << 25);
+    uint32_t regCtx[7] = {
+        0x780u, c.ctxId, ctxFlags, uint32_t(c.ptRoot), uint32_t(c.ptRoot >> 32), c.asid, startStore->bank()
     };
     uint32_t regErr = 0u, regSt = 0u;
-    const bool regOk = sendHfiCmdLocked(regCtx, 7u, regErr, regSt);
+    bool regOk = sendHfiCmdLocked(regCtx, 7u, regErr, regSt);
+    if (pStyle != 0u && (!regOk || regErr != 0u)) {
+        IOLog("NT01_HW_CTX_PREEMPT_FB slot=%u id=%u flags=0x%x ok=%u err=0x%x st=%u proc=%s\n",
+              freeSlot, c.ctxId, ctxFlags, unsigned(regOk), regErr, regSt,
+              c.procName[0] ? c.procName : "?");
+        ctxFlags = (1u << 5) | (hwPrio ? ((prio & 0xfu) << 12) : 0u);
+        regCtx[2] = ctxFlags;
+        regErr = 0u;
+        regSt = 0u;
+        regOk = sendHfiCmdLocked(regCtx, 7u, regErr, regSt);
+    }
+    if (hwPrio && (!regOk || regErr != 0u)) {
+        IOLog("NT01_HW_CTX_PRIO_FB slot=%u id=%u flags=0x%x ok=%u err=0x%x st=%u proc=%s\n",
+              freeSlot, c.ctxId, ctxFlags, unsigned(regOk), regErr, regSt,
+              c.procName[0] ? c.procName : "?");
+        ctxFlags = 1u << 5;
+        regCtx[2] = ctxFlags;
+        regErr = 0u;
+        regSt = 0u;
+        regOk = sendHfiCmdLocked(regCtx, 7u, regErr, regSt);
+    }
     bool ptrOk = false;
     uint32_t ptrErr = 0u, ptrSt = 0u;
     if (regOk) {
+        c.rbIdx = gHwPreemptActive ? (((ctxFlags >> 12) & 0xfu) >> 2) : 0u;
+        if (c.rbIdx > 3u) c.rbIdx = 3u;
         const uint32_t ptrCtx[10] = {
             0xa86u, c.ctxId, uint32_t(c.sop), uint32_t(c.sop >> 32),
             uint32_t(c.eop), uint32_t(c.eop >> 32), 0u, 0u, 0u, c.ctxqGmuVa
@@ -900,8 +1069,10 @@ static IOReturn ensureCtx(NativeAdrenoVm *vm, uint16_t &slotOut) {
     c.active = true;
     ++gTotalCtxReg;
     if (gTotalCtxReg <= 12u) {
-        IOLog("NT01_HW_CTX slot=%u id=%u asid=%u ttbr=0x%llx\n",
-              freeSlot, c.ctxId, c.asid, static_cast<unsigned long long>(c.ptRoot));
+        IOLog("NT01_HW_CTX slot=%u id=%u asid=%u rb=%u flags=0x%x prio=%u srv=%u sb=%u proc=%s ttbr=0x%llx\n",
+              freeSlot, c.ctxId, c.asid, c.rbIdx, ctxFlags, hwPrio ? prio : 0u,
+              unsigned(isServer), unsigned(sb), c.procName[0] ? c.procName : "?",
+              static_cast<unsigned long long>(c.ptRoot));
     }
     slotOut = uint16_t(freeSlot);
     return kIOReturnSuccess;
@@ -974,6 +1145,32 @@ static IOReturn retireCompletedLocked() {
                         nt01_hw_split_gpu[0] += 1u;
                         nt01_hw_split_gpu[1] += dur;
                         if (dur >= 6000u) nt01_hw_split_gpu[2] += 1u;
+                        if (job.bgInFlightAtSub) {
+                            nt01_hw_preempt_stats[2] += 1u;
+                            nt01_hw_preempt_stats[3] += dur;
+                            bool overtookBg = false;
+                            for (unsigned bw = 0u; bw < 4u && !overtookBg; ++bw) {
+                                uint64_t bm = gActiveJobMask[bw];
+                                while (bm) {
+                                    const unsigned bb = unsigned(__builtin_ctzll(bm));
+                                    bm &= bm - 1ULL;
+                                    const unsigned bj = (bw << 6) | bb;
+                                    const HwJob &bjob = gJobs[bj];
+                                    if (!bjob.active || !bjob.isBg) continue;
+                                    if (int32_t(bjob.globalFence - job.bgFenceAtSub) > 0) continue;
+                                    const HwCtx &bc = gCtxs[bjob.ctxSlot];
+                                    const bool bBad = bc.bad && int32_t(bjob.ctxTs - bc.badTs) >= 0;
+                                    if (!bBad && int32_t(bc.retiredTs - bjob.ctxTs) < 0) {
+                                        overtookBg = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (overtookBg) nt01_hw_preempt_stats[1] += 1u;
+                        } else {
+                            nt01_hw_preempt_stats[4] += 1u;
+                            nt01_hw_preempt_stats[5] += dur;
+                        }
                     } else if (job.isBg) {
                         const uint32_t hDur = gpuBgHeavyDurUs();
                         if (hDur > 0u && (nextAvg >= hDur || nextPeak >= 3000u)) {
@@ -993,6 +1190,8 @@ static IOReturn retireCompletedLocked() {
                 job.active = false;
                 if (job.isServer) { __atomic_sub_fetch(&gServerInFlight, 1u, __ATOMIC_RELEASE); job.isServer = false; }
                 if (job.isBg) { __atomic_sub_fetch(&gBgInFlight, 1u, __ATOMIC_RELEASE); job.isBg = false; }
+                job.bgInFlightAtSub = false;
+                job.bgFenceAtSub = 0u;
                 job.handleCount = 0;
                 job.vm = nullptr;
                 gActiveJobMask[w] &= ~(1ULL << b);
@@ -1131,6 +1330,25 @@ static IOReturn opSubmit(void *cookie, NativeAdrenoVm *vm, const NativeAdrenoSub
     NativeAdrenoVm *srv = __atomic_load_n(&gServerVm, __ATOMIC_ACQUIRE);
     const bool isServer = (srv != nullptr && vm == srv);
     const bool isBg = (srv != nullptr && !isServer && vm->asid() != 0u);
+    if (isServer) {
+        const unsigned pinCpu = bbPinCpu();
+        if (pinCpu >= 1u && cpu_to_processor && thread_bind) {
+            thread_t cur = current_thread();
+            static thread_t sPinnedBbThread = nullptr;
+            if (cur != __atomic_load_n(&sPinnedBbThread, __ATOMIC_RELAXED)) {
+                struct processor *target = cpu_to_processor(int(pinCpu));
+                if (target) {
+                    (void)thread_bind(target);
+                    __atomic_store_n(&sPinnedBbThread, cur, __ATOMIC_RELEASE);
+                    static uint32_t sPinLogs = 0u;
+                    if (sPinLogs < 8u) {
+                        ++sPinLogs;
+                        IOLog("NT01_BB_PIN cpu=%u th=%p\n", pinCpu, static_cast<void *>(cur));
+                    }
+                }
+            }
+        }
+    }
 
     HwLockGuard guard(gHwLock);
     const uint64_t subT0 = clockNowUs(nullptr);
@@ -1183,13 +1401,27 @@ static IOReturn opSubmit(void *cookie, NativeAdrenoVm *vm, const NativeAdrenoSub
     }
 
     uint16_t ctxSlot = 0;
-    IOReturn ctxRc = ensureCtx(vm, ctxSlot);
+    IOReturn ctxRc = ensureCtx(vm, isServer, ctxSlot);
     if (ctxRc) {
         for (size_t i = handleCount; i > 0;) (void)vm->retireJobAfterCompletion(handles[--i]);
         return ctxRc;
     }
 
     HwCtx &ctx = gCtxs[ctxSlot];
+    if (!ctx.procNamed) {
+        if (proc_selfname) proc_selfname(ctx.procName, sizeof(ctx.procName));
+        ctx.procName[sizeof(ctx.procName) - 1] = '\0';
+        const bool sb = (strncmp(ctx.procName, "SpringBoard", 11) == 0);
+        __atomic_store_n(&ctx.isSpringBoard, sb, __ATOMIC_RELEASE);
+        ctx.procNamed = true;
+        static uint32_t sProcLogs = 0u;
+        if (sProcLogs < 32u) {
+            ++sProcLogs;
+            IOLog("NT01_HWSCHED_PROC slot=%u ctx=%u asid=%u srv=%u sb=%u proc=%s\n",
+                  unsigned(ctxSlot), ctx.ctxId, ctx.asid, unsigned(isServer),
+                  unsigned(sb), ctx.procName[0] ? ctx.procName : "?");
+        }
+    }
     if (ctx.bad) {
         for (size_t i = handleCount; i > 0;) (void)vm->retireJobAfterCompletion(handles[--i]);
         return kIOReturnAborted;
@@ -1277,8 +1509,43 @@ static IOReturn opSubmit(void *cookie, NativeAdrenoVm *vm, const NativeAdrenoSub
     job.active = true;
     job.isServer = isServer;
     job.isBg = isBg;
+    job.bgInFlightAtSub = false;
+    job.bgFenceAtSub = 0u;
+    (void)touchBurstActive(subDoneUs);
     if (isServer) {
+        if (__atomic_load_n(&gBgInFlight, __ATOMIC_ACQUIRE) > 0u) {
+            bool foundBg = false;
+            uint32_t maxBgFence = 0u;
+            for (unsigned bw = 0u; bw < 4u; ++bw) {
+                uint64_t bm = gActiveJobMask[bw];
+                while (bm) {
+                    const unsigned bb = unsigned(__builtin_ctzll(bm));
+                    bm &= bm - 1ULL;
+                    const unsigned bj = (bw << 6) | bb;
+                    const HwJob &bjob = gJobs[bj];
+                    if (!bjob.active || !bjob.isBg) continue;
+                    if (!foundBg || int32_t(bjob.globalFence - maxBgFence) > 0) {
+                        foundBg = true;
+                        maxBgFence = bjob.globalFence;
+                    }
+                }
+            }
+            if (foundBg) {
+                job.bgInFlightAtSub = true;
+                job.bgFenceAtSub = maxBgFence;
+                nt01_hw_preempt_stats[0] += 1u;
+            }
+        }
+        const uint64_t prevSrvSub = __atomic_load_n(&gLastServerSubmitUs, __ATOMIC_RELAXED);
         __atomic_store_n(&gLastServerSubmitUs, subDoneUs, __ATOMIC_RELEASE);
+        const uint64_t srvGap = (prevSrvSub != 0ULL && subDoneUs >= prevSrvSub) ? (subDoneUs - prevSrvSub) : 100000ULL;
+        if (srvGap < 12000ULL) {
+            if (__atomic_add_fetch(&gFastServerStreak, 1u, __ATOMIC_RELAXED) >= 1u) {
+                __atomic_store_n(&gLastFastServerSubmitUs, subDoneUs, __ATOMIC_RELEASE);
+            }
+        } else {
+            __atomic_store_n(&gFastServerStreak, 0u, __ATOMIC_RELAXED);
+        }
         __atomic_add_fetch(&gServerInFlight, 1u, __ATOMIC_RELEASE);
     } else if (isBg) {
         const uint32_t hDur = gpuBgHeavyDurUs();
@@ -1486,7 +1753,8 @@ extern "C" void nt01_hwsched_pace_wait(void *vmPtr) {
         }
         uint32_t capUs = Nt01Hwsched::gpuPaceCapUs();
         if (isHeavy) {
-            const uint32_t hCap = effInt + 16000u;
+            uint32_t hCap = effInt + 16000u;
+            if (effInt >= 5000000u && hCap < 25000000u) hCap = 25000000u;
             if (hCap > capUs) capUs = hCap;
         }
         const uint64_t pel = nowUs - p0;
@@ -1932,6 +2200,31 @@ static void nt01StartPersistentGpuService(const HandshakeIO &io, volatile uint32
               native_adreno_mount_fail[0], native_adreno_mount_fail[1], native_adreno_mount_fail[3],
               native_adreno_table_switches[6], native_adreno_table_switches[7],
               native_adreno_vm_fail[0], native_adreno_vm_fail[1], native_adreno_vm_fail[2], __atomic_load_n(&nt01_bofree_drains, __ATOMIC_RELAXED));
+        IOLog("NT01_GPU_VM b=%u m=[%llu,%llu,%llu,%llu,%llu] k0=%llu/%llu/%llu k1=%llu/%llu/%llu k2=%llu/%llu/%llu u=[%llu,%llu,%llu,%llu] pf=%u/%u/%u uc=%u/%u\n",
+              beat,
+              (unsigned long long)native_adreno_vm_phase_us[0][5],
+              (unsigned long long)native_adreno_vm_phase_us[0][1],
+              (unsigned long long)native_adreno_vm_phase_us[0][2],
+              (unsigned long long)native_adreno_vm_phase_us[0][3],
+              (unsigned long long)native_adreno_vm_phase_us[0][4],
+              (unsigned long long)native_adreno_vm_kind_us[0][0],
+              (unsigned long long)native_adreno_vm_kind_us[0][1],
+              (unsigned long long)native_adreno_vm_kind_us[0][2],
+              (unsigned long long)native_adreno_vm_kind_us[1][0],
+              (unsigned long long)native_adreno_vm_kind_us[1][1],
+              (unsigned long long)native_adreno_vm_kind_us[1][2],
+              (unsigned long long)native_adreno_vm_kind_us[2][0],
+              (unsigned long long)native_adreno_vm_kind_us[2][1],
+              (unsigned long long)native_adreno_vm_kind_us[2][2],
+              (unsigned long long)native_adreno_vm_phase_us[1][1],
+              (unsigned long long)native_adreno_vm_phase_us[1][2],
+              (unsigned long long)native_adreno_vm_phase_us[1][3],
+              (unsigned long long)native_adreno_vm_phase_us[1][4],
+              (unsigned)native_adreno_vm_preflight_fast[0],
+              (unsigned)native_adreno_vm_preflight_fast[1],
+              (unsigned)native_adreno_vm_preflight_fast[2],
+              (unsigned)native_adreno_pool_stats_uncached[0],
+              (unsigned)native_adreno_pool_stats_uncached[1]);
         if (beat == 0u || (beat & 1u) == 0u) {
             const bool hasFw = (&native_adreno_fence_wake != nullptr);
             IOLog("NT01_HW_IRQ b=%u en=%u act=%u cnt=%u emp=%u storm=%u mask=0x%x intr=0x%x fw=%llu/%llu/%llu/%llu/%llu\n",

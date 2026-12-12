@@ -37,6 +37,10 @@ processor_t cpu_to_processor(int cpu) __attribute__((weak_import));
 void *get_bsdtask_info(task_t t) __attribute__((weak_import));
 int proc_pid(struct proc *p) __attribute__((weak_import));
 void proc_name(int pid, char *buf, int size) __attribute__((weak_import));
+void *find_user_regs(thread_t thread) __attribute__((weak_import));
+uint64_t thread_tid(thread_t thread) __attribute__((weak_import));
+void act_set_astbsd(thread_t thread) __attribute__((weak_import));
+void cause_ast_check(processor_t processor) __attribute__((weak_import));
 struct Nt01IpiStats {
     uint64_t sig_cnt[16];
     uint64_t mat[8][8];
@@ -71,6 +75,19 @@ void nt01_amx_register(void *task, uint32_t pid);
 void nt01_amx_on_launchd_send(uint32_t msg_id, uint64_t user_data, uint32_t send_size);
 void thread_get_thread_name(thread_t th, char *name) __attribute__((weak_import));
 unsigned armcpu_stats_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
+void nt01_bcm_boot_votes(uint32_t *out) __attribute__((weak_import));
+extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
+processor_t thread_bind(processor_t processor) __attribute__((weak_import));
+extern uint64_t gPhysBase __attribute__((weak_import));
+extern uint64_t gVirtBase __attribute__((weak_import));
+extern uint64_t gPhysSize __attribute__((weak_import));
+extern uint64_t *BootArgs __attribute__((weak_import));
+typedef struct thread_call *thread_call_t;
+typedef void *thread_call_param_t;
+typedef void (*thread_call_func_t)(thread_call_param_t param0, thread_call_param_t param1);
+thread_call_t thread_call_allocate(thread_call_func_t func, thread_call_param_t param0);
+boolean_t thread_call_enter_delayed(thread_call_t call, uint64_t deadline);
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 
@@ -78,8 +95,17 @@ namespace {
 constexpr unsigned kDomains = 4;
 constexpr uint64_t kDomainBase[kDomains] = {0x17d91000ULL, 0x17d92000ULL, 0x17d93000ULL, 0x17d94000ULL};
 constexpr unsigned kDomainCpus[kDomains] = {2, 2, 1, 3};
+// Verified SM8650 CPU -> cluster mapping (ml_processor_register / NT01_PCORE_CPU):
+// d0: cpu0-1 (A520), d3: cpu2-4 (A720), d1: cpu5-6 (A720), d2: cpu7 (X4)
+constexpr unsigned kDomainCpuList[kDomains][3] = {
+    {0u, 1u, 99u},
+    {5u, 6u, 99u},
+    {7u, 99u, 99u},
+    {2u, 3u, 4u},
+};
 constexpr uint64_t kWindowSize = 0x1000ULL;
-constexpr uint32_t kRegEnable = 0x0, kRegDomainState = 0x20, kRegDcvsCtrl = 0xb0, kRegFreqLut = 0x100, kRegPerfState = 0x320;
+constexpr uint64_t kL3Base = 0x17d90000ULL;
+constexpr uint32_t kRegEnable = 0x0, kRegDomainState = 0x20, kRegL3Vote = 0x90, kRegDcvsCtrl = 0xb0, kRegFreqLut = 0x100, kRegPerfState = 0x320;
 constexpr unsigned kLutEntries = 40;
 constexpr uint32_t kXoKHz = 19200;
 constexpr uint32_t kGpllHalfKHz = 300000;
@@ -90,6 +116,11 @@ struct Window {
     int voted;
     uint32_t votedKHz;
     uint32_t preKHz;
+    unsigned lutCount;
+    int minLevel;
+    int maxLevel;
+    uint32_t lutKHz[kLutEntries];
+    uint32_t lutRaw[kLutEntries];
 };
 constexpr unsigned kCpus = 8;
 constexpr unsigned kHotSweeps = 4;
@@ -105,6 +136,10 @@ struct HotSnap {
 };
 struct State {
     Window domain[kDomains];
+    Window l3;
+    uint32_t l3Revotes;
+    bool bcmLogged;
+    bool bootMemLogged;
     uint64_t lastIdleAbs;
     uint64_t lastIdle[kCpus];
     uint64_t lastIrq[kCpus];
@@ -129,6 +164,26 @@ struct State {
     uint64_t amxSleeps;
     uint32_t amxLogged;
     HotSnap hotSnaps[kCpus][kHotSweeps];
+    thread_call_t govCall;
+    uint64_t govPeriodAbs;
+    uint64_t lastGovAbs;
+    uint64_t lastGovIdle[kCpus];
+    uint8_t govHold[kDomains + 1];
+    uint32_t govTicks;
+    uint32_t govChanges;
+    uint32_t govMinSt[kDomains + 1];
+    uint32_t govMaxSt[kDomains + 1];
+    uint32_t lastTouchCnt;
+    uint32_t touchBoostHits;
+    uint32_t fastBoostHits;
+    uint64_t touchBoostDurAbs;
+    uint64_t touchBoostEndAbs;
+    uint32_t lastDirFlips;
+    uint32_t flipHoldTicks;
+    volatile uint32_t needFastBoost;
+    uint32_t lastSbProf[10];
+    uint32_t lastSbExt[4];
+    bool diagDone;
 };
 State *gState;
 unsigned gMode;
@@ -207,6 +262,346 @@ void voteDomain(unsigned d) {
     w.votedKHz = khz;
 }
 
+void voteL3() {
+    Window &w = gState->l3;
+    if (!w.va) return;
+    if (!(rd32(w.va, kRegEnable) & 1)) return;
+    uint32_t khz = 0;
+    int level = pickLevel(w.va, false, 0, &khz);
+    // Safety guard: only vote if LUT returns a sane SM8650 L3 max frequency (1000..2500 MHz).
+    if (level < 0 || khz < 1000000u || khz > 2500000u) return;
+    w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+    wr32(w.va, kRegL3Vote, (uint32_t)level);
+    w.voted = level;
+    w.votedKHz = khz;
+}
+
+void cacheWindowLut(Window &w, bool skipSingleCoreTurbo, uint32_t capKHz) {
+    if (!w.va) return;
+    uint32_t prev = 0;
+    w.lutCount = 0;
+    for (unsigned i = 0; i < kLutEntries; ++i) {
+        uint32_t row = rd32(w.va, kRegFreqLut + i * 4);
+        uint32_t khz = lutKHz(row);
+        if (i > 0 && khz == prev) break;
+        prev = khz;
+        w.lutKHz[w.lutCount] = khz;
+        w.lutRaw[w.lutCount] = row;
+        ++w.lutCount;
+    }
+    uint32_t maxKHz = 0;
+    w.minLevel = 0;
+    w.maxLevel = pickLevel(w.va, skipSingleCoreTurbo, capKHz, &maxKHz);
+    if (w.maxLevel < 0) w.maxLevel = (w.lutCount > 0) ? (int)(w.lutCount - 1u) : 0;
+}
+
+int levelForTargetKHz(const Window &w, uint32_t targetKHz) {
+    if (w.lutCount == 0 || w.maxLevel < 0) return w.maxLevel;
+    for (int i = w.minLevel; i <= w.maxLevel && i < (int)w.lutCount; ++i) {
+        if (w.lutKHz[i] >= targetKHz) return i;
+    }
+    return w.maxLevel;
+}
+
+int stepLevel(const Window &w, int desired, int maxStepDown) {
+    if (desired >= w.voted || w.voted < 0) return desired;
+    int floorLvl = w.voted - maxStepDown;
+    return (desired < floorLvl) ? floorLvl : desired;
+}
+
+void resetGovWindowStats() {
+    gState->govTicks = 0;
+    gState->govChanges = 0;
+    __atomic_store_n(&gState->touchBoostHits, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&gState->fastBoostHits, 0u, __ATOMIC_RELAXED);
+    for (unsigned i = 0; i <= kDomains; ++i) {
+        gState->govMinSt[i] = 0xffffffffu;
+        gState->govMaxSt[i] = 0;
+    }
+}
+
+void cpufreqGovTick(void *, void *) {
+    if (gMode != 4 || !gLock || !gState) return;
+    IOLockLock(gLock);
+    const uint64_t now = mach_absolute_time();
+    if (sheng_cpu_idle_mach != nullptr && gState->lastGovAbs == 0) {
+        for (unsigned c = 0; c < kCpus; ++c) {
+            gState->lastGovIdle[c] = sheng_cpu_idle_mach((int)c);
+        }
+        gState->lastGovAbs = now;
+    } else if (sheng_cpu_idle_mach != nullptr && now > gState->lastGovAbs) {
+        const uint64_t dt = now - gState->lastGovAbs;
+        uint32_t busy[kCpus] = {};
+        for (unsigned c = 0; c < kCpus; ++c) {
+            const uint64_t idle = sheng_cpu_idle_mach((int)c);
+            const uint64_t spent = idle - gState->lastGovIdle[c];
+            gState->lastGovIdle[c] = idle;
+            busy[c] = (spent >= dt) ? 0u : (uint32_t)(1000ULL - (spent * 1000ULL) / dt);
+        }
+        gState->lastGovAbs = now;
+        uint32_t domBusy[kDomains] = {};
+        for (unsigned d = 0; d < kDomains; ++d) {
+            for (unsigned i = 0; i < kDomainCpus[d]; ++i) {
+                const unsigned c = kDomainCpuList[d][i];
+                if (c < kCpus && busy[c] > domBusy[d]) domBusy[d] = busy[c];
+            }
+        }
+        if (&native_hid_input_events != nullptr && gState->touchBoostDurAbs > 0) {
+            const uint32_t tc = native_hid_input_events[6];
+            if (tc != gState->lastTouchCnt) {
+                gState->lastTouchCnt = tc;
+                const uint64_t newEnd = now + gState->touchBoostDurAbs;
+                const uint64_t prevEnd = __atomic_load_n(&gState->touchBoostEndAbs, __ATOMIC_RELAXED);
+                if (newEnd > prevEnd) {
+                    if (now >= prevEnd) __atomic_fetch_add(&gState->touchBoostHits, 1u, __ATOMIC_RELAXED);
+                    __atomic_store_n(&gState->touchBoostEndAbs, newEnd, __ATOMIC_RELEASE);
+                }
+            }
+        }
+        if (&native_legacy_direct != nullptr) {
+            const uint32_t fl = native_legacy_direct[0];
+            if (fl != gState->lastDirFlips) {
+                gState->lastDirFlips = fl;
+                gState->flipHoldTicks = 6u;
+            } else if (gState->flipHoldTicks > 0u) {
+                --gState->flipHoldTicks;
+            }
+        }
+        const uint64_t tEnd = __atomic_load_n(&gState->touchBoostEndAbs, __ATOMIC_ACQUIRE);
+        const bool touchActive = (tEnd != 0 && now < tEnd);
+        const bool uiActive = touchActive || (gState->flipHoldTicks > 0u);
+        for (unsigned d = 0; d < kDomains; ++d) {
+            Window &w = gState->domain[d];
+            if (!w.va || !(rd32(w.va, kRegEnable) & 1) || w.lutCount == 0) continue;
+            int target = w.voted;
+            const uint32_t b = domBusy[d];
+            if (uiActive && d != 0) {
+                target = w.maxLevel;
+                if (gState->govHold[d] < 8u) gState->govHold[d] = 8u;
+            } else if (d == 2) {
+                if (b >= 120u) {
+                    target = w.maxLevel;
+                    gState->govHold[d] = 10u;
+                } else if (b >= 50u) {
+                    int mid = levelForTargetKHz(w, 2400000u);
+                    target = (mid > w.voted && gState->govHold[d] > 0) ? w.voted : mid;
+                    if (gState->govHold[d] < 6u) gState->govHold[d] = 6u;
+                } else if (gState->govHold[d] > 0u) {
+                    --gState->govHold[d];
+                } else {
+                    target = stepLevel(w, levelForTargetKHz(w, 900000u), 3);
+                }
+            } else if (d == 1 || d == 3) {
+                if (b >= 450u) {
+                    target = w.maxLevel;
+                    gState->govHold[d] = 6u;
+                } else if (b >= 200u) {
+                    int mid = levelForTargetKHz(w, 2200000u);
+                    target = (gState->govHold[d] > 0 && w.voted > mid) ? w.voted : mid;
+                    if (gState->govHold[d] < 5u) gState->govHold[d] = 5u;
+                } else if (b >= 80u) {
+                    int lowMid = levelForTargetKHz(w, 1500000u);
+                    target = (gState->govHold[d] > 0 && w.voted > lowMid) ? w.voted : lowMid;
+                    if (gState->govHold[d] < 4u) gState->govHold[d] = 4u;
+                } else if (gState->govHold[d] > 0u) {
+                    --gState->govHold[d];
+                } else {
+                    target = stepLevel(w, levelForTargetKHz(w, 800000u), 3);
+                }
+            } else {
+                if (b >= 500u) {
+                    target = w.maxLevel;
+                    gState->govHold[d] = 5u;
+                } else if (b >= 180u || uiActive) {
+                    int mid = levelForTargetKHz(w, uiActive ? 1600000u : 1300000u);
+                    target = (gState->govHold[d] > 0 && w.voted > mid) ? w.voted : mid;
+                    if (gState->govHold[d] < 4u) gState->govHold[d] = 4u;
+                } else if (gState->govHold[d] > 0u) {
+                    --gState->govHold[d];
+                } else {
+                    target = stepLevel(w, levelForTargetKHz(w, 700000u), 3);
+                }
+            }
+            if (target >= 0 && target != w.voted) {
+                writePerfState(w.va, d, (uint32_t)target);
+                w.voted = target;
+                w.votedKHz = (target < (int)w.lutCount) ? w.lutKHz[target] : w.votedKHz;
+                ++gState->govChanges;
+            }
+            const uint32_t stMHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz / 1000u;
+            if (stMHz < gState->govMinSt[d]) gState->govMinSt[d] = stMHz;
+            if (stMHz > gState->govMaxSt[d]) gState->govMaxSt[d] = stMHz;
+        }
+        Window &l3 = gState->l3;
+        if (l3.va && (rd32(l3.va, kRegEnable) & 1) && l3.lutCount > 0 && l3.maxLevel >= 0) {
+            uint32_t pBusy = domBusy[1];
+            if (domBusy[2] > pBusy) pBusy = domBusy[2];
+            if (domBusy[3] > pBusy) pBusy = domBusy[3];
+            int l3Tgt = l3.voted;
+            if (uiActive || pBusy >= 120u) {
+                l3Tgt = l3.maxLevel;
+                gState->govHold[kDomains] = 10u;
+            } else if (pBusy >= 50u) {
+                int mid = levelForTargetKHz(l3, 1400000u);
+                l3Tgt = (gState->govHold[kDomains] > 0 && l3.voted > mid) ? l3.voted : mid;
+                if (gState->govHold[kDomains] < 6u) gState->govHold[kDomains] = 6u;
+            } else if (gState->govHold[kDomains] > 0u) {
+                --gState->govHold[kDomains];
+            } else {
+                l3Tgt = stepLevel(l3, levelForTargetKHz(l3, 700000u), 2);
+            }
+            if (l3Tgt >= 0 && l3Tgt != l3.voted) {
+                wr32(l3.va, kRegL3Vote, (uint32_t)l3Tgt);
+                l3.voted = l3Tgt;
+                l3.votedKHz = (l3Tgt < (int)l3.lutCount) ? l3.lutKHz[l3Tgt] : l3.votedKHz;
+                ++gState->govChanges;
+            }
+            const uint32_t l3St = (rd32(l3.va, kRegDomainState) & 0xff) * kXoKHz / 1000u;
+            if (l3St < gState->govMinSt[kDomains]) gState->govMinSt[kDomains] = l3St;
+            if (l3St > gState->govMaxSt[kDomains]) gState->govMaxSt[kDomains] = l3St;
+        }
+        uint32_t belowMax = 0u;
+        for (unsigned d = 1; d < kDomains; ++d) {
+            if (gState->domain[d].va && gState->domain[d].maxLevel >= 0 &&
+                gState->domain[d].voted < gState->domain[d].maxLevel) belowMax = 1u;
+        }
+        if (gState->l3.va && gState->l3.maxLevel >= 0 && gState->l3.voted < gState->l3.maxLevel) belowMax = 1u;
+        __atomic_store_n(&gState->needFastBoost, belowMax, __ATOMIC_RELEASE);
+        ++gState->govTicks;
+    }
+    if (gState->govCall && gState->govPeriodAbs) {
+        thread_call_enter_delayed(gState->govCall, mach_absolute_time() + gState->govPeriodAbs);
+    }
+    IOLockUnlock(gLock);
+}
+
+uint32_t measureChaseTenthsNs(uint32_t *buf, uint32_t bytes, uint32_t hops) {
+    const uint32_t n = bytes >> 6;
+    if (n < 2u || !buf) return 0u;
+    for (uint32_t i = 0u; i < n; ++i) buf[i << 4] = i;
+    uint32_t rng = 0x13579bdfu ^ bytes;
+    for (uint32_t i = n; i > 1u; --i) {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        const uint32_t j = rng % (i - 1u);
+        const uint32_t a = (i - 1u) << 4;
+        const uint32_t b = j << 4;
+        const uint32_t tmp = buf[a];
+        buf[a] = buf[b];
+        buf[b] = tmp;
+    }
+    uint32_t idx = 0u;
+    for (uint32_t w = 0u; w < 2048u; ++w) idx = buf[idx << 4];
+    const uint64_t t0 = mach_absolute_time();
+    for (uint32_t h = 0u; h < hops; ++h) idx = buf[idx << 4];
+    const uint64_t t1 = mach_absolute_time();
+    __asm__ volatile("" : "+r"(idx));
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds((t1 > t0) ? (t1 - t0) : 0ULL, &ns);
+    return static_cast<uint32_t>((ns * 10ULL) / hops);
+}
+
+using IndFn = uint64_t (*)(uint64_t);
+template <uint64_t K>
+__attribute__((noinline)) uint64_t nt01IndLeaf(uint64_t v) { return v * 3ULL + K; }
+static const IndFn kIndTab[16] = {
+    nt01IndLeaf<1>, nt01IndLeaf<2>, nt01IndLeaf<3>, nt01IndLeaf<4>,
+    nt01IndLeaf<5>, nt01IndLeaf<6>, nt01IndLeaf<7>, nt01IndLeaf<8>,
+    nt01IndLeaf<9>, nt01IndLeaf<10>, nt01IndLeaf<11>, nt01IndLeaf<12>,
+    nt01IndLeaf<13>, nt01IndLeaf<14>, nt01IndLeaf<15>, nt01IndLeaf<16>,
+};
+
+__attribute__((noinline)) uint32_t measureAluTenthsNs(uint32_t iters) {
+    uint64_t x = 1ULL;
+    const uint64_t t0 = mach_absolute_time();
+    for (uint32_t i = 0u; i < iters; ++i) {
+        __asm__ volatile("add %0, %0, #1\n\teor %0, %0, %0, lsr #13" : "+r"(x));
+    }
+    const uint64_t t1 = mach_absolute_time();
+    __asm__ volatile("" : "+r"(x));
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds((t1 > t0) ? (t1 - t0) : 0ULL, &ns);
+    return static_cast<uint32_t>((ns * 10ULL) / iters);
+}
+
+__attribute__((noinline)) uint32_t measureIndTenthsNs(uint32_t iters) {
+    uint64_t x = 7ULL;
+    const uint64_t t0 = mach_absolute_time();
+    for (uint32_t i = 0u; i < iters; ++i) {
+        x = kIndTab[x & 15ULL](x);
+    }
+    const uint64_t t1 = mach_absolute_time();
+    __asm__ volatile("" : "+r"(x));
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds((t1 > t0) ? (t1 - t0) : 0ULL, &ns);
+    return static_cast<uint32_t>((ns * 10ULL) / iters);
+}
+
+__attribute__((noinline)) uint32_t measurePacTenthsNs(uint32_t iters) {
+    uint64_t x = 0x12345678ULL, y = 0xdeadbeefULL;
+    const uint64_t t0 = mach_absolute_time();
+    for (uint32_t i = 0u; i < iters; ++i) {
+        __asm__ volatile("pacia %0, %1\n\tautia %0, %1" : "+r"(x) : "r"(y));
+    }
+    const uint64_t t1 = mach_absolute_time();
+    __asm__ volatile("" : "+r"(x));
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds((t1 > t0) ? (t1 - t0) : 0ULL, &ns);
+    return static_cast<uint32_t>((ns * 10ULL) / iters);
+}
+
+void runBootArchAndMemDiag() {
+    const uint32_t maxBytes = 16u * 1024u * 1024u;
+    uint32_t *buf = static_cast<uint32_t *>(IOMallocData(maxBytes));
+    if (!buf) {
+        IOLog("NT01_MEM_LAT alloc_fail=1\n");
+        return;
+    }
+    const int targets[2] = {7, 4};
+    for (int ti = 0; ti < 2; ++ti) {
+        const int tc = targets[ti];
+        if (cpu_to_processor != nullptr && &thread_bind != nullptr) {
+            processor_t tp = cpu_to_processor(tc);
+            if (tp != nullptr) {
+                thread_bind(tp);
+                IOSleep(2);
+            }
+        }
+        uint64_t sctlr = 0, actlr = 0, mair = 0, tcr = 0, midr = 0, pfr0 = 0, mpidr = 0;
+        __asm__ volatile("mrs %0, MIDR_EL1" : "=r"(midr));
+        __asm__ volatile("mrs %0, SCTLR_EL1" : "=r"(sctlr));
+        __asm__ volatile("mrs %0, ACTLR_EL1" : "=r"(actlr));
+        __asm__ volatile("mrs %0, MAIR_EL1" : "=r"(mair));
+        __asm__ volatile("mrs %0, TCR_EL1" : "=r"(tcr));
+        __asm__ volatile("mrs %0, ID_AA64PFR0_EL1" : "=r"(pfr0));
+        __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(mpidr));
+        uint32_t dit = 99u;
+        if (((pfr0 >> 48) & 0xfu) != 0u) {
+            uint64_t dv = 0;
+            __asm__ volatile("mrs %0, S3_3_C4_C2_5" : "=r"(dv));
+            dit = static_cast<uint32_t>((dv >> 24) & 1u);
+        }
+        const unsigned curCpu = static_cast<unsigned>((mpidr >> 8) & 0xffu);
+        IOLog("NT01_CORE_DIAG cpu=%u midr=0x%llx sctlr=0x%llx actlr=0x%llx mair=0x%llx tcr=0x%llx dit=%u\n",
+              curCpu, (unsigned long long)midr, (unsigned long long)sctlr, (unsigned long long)actlr,
+              (unsigned long long)mair, (unsigned long long)tcr, dit);
+        const uint32_t l1 = measureChaseTenthsNs(buf, 16u * 1024u, 262144u);
+        const uint32_t l2a = measureChaseTenthsNs(buf, 256u * 1024u, 262144u);
+        const uint32_t l2b = measureChaseTenthsNs(buf, 1024u * 1024u, 131072u);
+        const uint32_t l3 = measureChaseTenthsNs(buf, 4u * 1024u * 1024u, 65536u);
+        const uint32_t dr = measureChaseTenthsNs(buf, maxBytes, 65536u);
+        IOLog("NT01_MEM_LAT cpu=%u l1_16k=%u.%u l2_256k=%u.%u l2_1m=%u.%u l3_4m=%u.%u dram_16m=%u.%u ns\n",
+              curCpu, l1 / 10u, l1 % 10u, l2a / 10u, l2a % 10u, l2b / 10u, l2b % 10u,
+              l3 / 10u, l3 % 10u, dr / 10u, dr % 10u);
+        const uint32_t alu = measureAluTenthsNs(2000000u);
+        const uint32_t ind = measureIndTenthsNs(1000000u);
+        const uint32_t pac = measurePacTenthsNs(1000000u);
+        IOLog("NT01_CPU_IPC cpu=%u alu=%u.%u ind=%u.%u pac=%u.%u ns\n",
+              curCpu, alu / 10u, alu % 10u, ind / 10u, ind % 10u, pac / 10u, pac % 10u);
+    }
+    if (&thread_bind != nullptr) thread_bind(nullptr);
+    IOFreeData(buf, maxBytes);
+}
+
 struct DomainSnap {
     uint32_t st[kDomains];
     uint32_t en[kDomains];
@@ -243,17 +638,51 @@ void refreshRow() {
 }
 } // namespace
 
+extern "C" void nt01_cpufreq_touch_boost(void) {
+    if (gMode != 4 || !gState) return;
+    const uint64_t dur = gState->touchBoostDurAbs;
+    if (dur == 0ULL) return;
+    const uint64_t now = mach_absolute_time();
+    const uint64_t prevEnd = __atomic_load_n(&gState->touchBoostEndAbs, __ATOMIC_RELAXED);
+    __atomic_store_n(&gState->touchBoostEndAbs, now + dur, __ATOMIC_RELEASE);
+    if (now >= prevEnd) {
+        __atomic_fetch_add(&gState->touchBoostHits, 1u, __ATOMIC_RELAXED);
+    }
+    if (__atomic_exchange_n(&gState->needFastBoost, 0u, __ATOMIC_ACQ_REL) != 0u) {
+        for (unsigned d = 1; d < kDomains; ++d) {
+            Window &w = gState->domain[d];
+            if (w.va && w.maxLevel >= 0) {
+                writePerfState(w.va, d, (uint32_t)w.maxLevel);
+            }
+        }
+        Window &l3 = gState->l3;
+        if (l3.va && l3.maxLevel >= 0) {
+            wr32(l3.va, kRegL3Vote, (uint32_t)l3.maxLevel);
+        }
+        __atomic_fetch_add(&gState->fastBoostHits, 1u, __ATOMIC_RELAXED);
+    }
+}
+
 extern "C" void sheng_cpufreq_poll(void) {
     if (!gMode || !gLock || !gState) return;
     IOLockLock(gLock);
+    const bool govOwns = (gMode == 4 && gState->govCall != nullptr);
     for (unsigned d = 0; d < kDomains; ++d) {
         Window &w = gState->domain[d];
         if (!w.va || gMode < 3 || !(rd32(w.va, kRegEnable) & 1)) continue;
         if (w.voted == -1) {
             voteDomain(d);
-        } else if (w.voted >= 0 && perfStateNeedsRevote(w.va, d, (uint32_t)w.voted)) {
+        } else if (!govOwns && w.voted >= 0 && perfStateNeedsRevote(w.va, d, (uint32_t)w.voted)) {
             writePerfState(w.va, d, (uint32_t)w.voted);
             ++gRevotes;
+        }
+    }
+    if (gState->l3.va && gMode >= 3 && (rd32(gState->l3.va, kRegEnable) & 1)) {
+        if (gState->l3.voted == -1) {
+            voteL3();
+        } else if (!govOwns && gState->l3.voted >= 0 && (rd32(gState->l3.va, kRegL3Vote) & 0xff) != (uint32_t)gState->l3.voted) {
+            wr32(gState->l3.va, kRegL3Vote, (uint32_t)gState->l3.voted);
+            ++gState->l3Revotes;
         }
     }
     refreshRow();
@@ -367,10 +796,56 @@ extern "C" void nt01_cpufreq_log(const char *tag) {
         }
         gState->lastIdleAbs = now;
     }
-    IOLog("NT01_CF %s m%u %u/%u %u/%u %u/%u %u/%u revotes=%u\n",
+    const uint32_t l3St = gState->l3.va ? ((rd32(gState->l3.va, kRegDomainState) & 0xff) * kXoKHz / 1000) : 0u;
+    const uint32_t l3V = gState->l3.va ? (rd32(gState->l3.va, kRegL3Vote) & 0xff) : 0u;
+    IOLog("NT01_CF %s m%u %u/%u %u/%u %u/%u %u/%u revotes=%u l3=%u/%u\n",
           tag ? tag : "?", gMode,
           snap.st[0], snap.ps[0][0], snap.st[1], snap.ps[1][0],
-          snap.st[2], snap.ps[2][0], snap.st[3], snap.ps[3][0], gRevotes);
+          snap.st[2], snap.ps[2][0], snap.st[3], snap.ps[3][0], gRevotes, l3St, l3V);
+    if (gMode == 4 && gState->govTicks > 0u) {
+        IOLog("NT01_CF_DVFS %s ticks=%u chg=%u tb=%u/%u d0=%u..%u d1=%u..%u d2=%u..%u d3=%u..%u l3=%u..%u\n",
+              tag ? tag : "?", gState->govTicks, gState->govChanges,
+              __atomic_load_n(&gState->touchBoostHits, __ATOMIC_RELAXED),
+              __atomic_load_n(&gState->fastBoostHits, __ATOMIC_RELAXED),
+              gState->govMinSt[0], gState->govMaxSt[0],
+              gState->govMinSt[1], gState->govMaxSt[1],
+              gState->govMinSt[2], gState->govMaxSt[2],
+              gState->govMinSt[3], gState->govMaxSt[3],
+              gState->govMinSt[kDomains], gState->govMaxSt[kDomains]);
+        resetGovWindowStats();
+    }
+    if (!gState->bcmLogged && &nt01_bcm_boot_votes != nullptr) {
+        uint32_t bd[16] = {};
+        nt01_bcm_boot_votes(bd);
+        if (bd[0] != 0) {
+            gState->bcmLogged = true;
+            IOLog("NT01_BCM_VOTES st=%u mc0=0x%x sh1=0x%x sh0=0x%x acv=0x%x after=0x%x\n",
+                  bd[1], bd[4], bd[5], bd[6], bd[7], bd[8]);
+        }
+    }
+    if (!gState->bootMemLogged) {
+        gState->bootMemLogged = true;
+        uint64_t mmfr0 = 0, mmfr1 = 0, isar0 = 0, isar1 = 0;
+        asm volatile("mrs %0, ID_AA64MMFR0_EL1" : "=r"(mmfr0));
+        asm volatile("mrs %0, ID_AA64MMFR1_EL1" : "=r"(mmfr1));
+        asm volatile("mrs %0, ID_AA64ISAR0_EL1" : "=r"(isar0));
+        asm volatile("mrs %0, ID_AA64ISAR1_EL1" : "=r"(isar1));
+        const uint64_t gp = (&gPhysBase != nullptr) ? gPhysBase : 0ULL;
+        const uint64_t gv = (&gVirtBase != nullptr) ? gVirtBase : 0ULL;
+        const uint64_t gs = (&gPhysSize != nullptr) ? gPhysSize : 0ULL;
+        const uint64_t mh = (uint64_t)(uintptr_t)&_mh_execute_header;
+        uint64_t bav = 0, bap = 0, bam = 0, bat = 0;
+        if (&BootArgs != nullptr && BootArgs != nullptr) {
+            bav = BootArgs[1];
+            bap = BootArgs[2];
+            bam = BootArgs[3];
+            bat = BootArgs[4];
+        }
+        IOLog("NT01_BOOT_MEM gp=0x%llx gv=0x%llx gs=0x%llx mh=0x%llx ba=0x%llx/0x%llx/0x%llx/0x%llx mmfr0=0x%llx mmfr1=0x%llx isar0=0x%llx isar1=0x%llx\n",
+              (unsigned long long)gp, (unsigned long long)gv, (unsigned long long)gs, (unsigned long long)mh,
+              (unsigned long long)bav, (unsigned long long)bap, (unsigned long long)bam, (unsigned long long)bat,
+              (unsigned long long)mmfr0, (unsigned long long)mmfr1, (unsigned long long)isar0, (unsigned long long)isar1);
+    }
     IOLog("NT01_CF_X %s c=%x,%x,%x,%x d0=%u,%u d1=%u,%u d3=%u,%u,%u busy=%u,%u,%u,%u,%u,%u,%u,%u\n",
           tag ? tag : "?", snap.ctrl[0], snap.ctrl[1], snap.ctrl[2], snap.ctrl[3],
           snap.ps[0][0], snap.ps[0][1], snap.ps[1][0], snap.ps[1][1],
@@ -570,7 +1045,23 @@ extern "C" void nt01_cpufreq_log(const char *tag) {
             }
         }
     }
+    const bool doDiagNow = (!gState->diagDone && tag && tag[0] == 'b');
+    if (doDiagNow) {
+        gState->diagDone = true;
+        for (unsigned d = 0; d < kDomains; ++d) {
+            Window &w = gState->domain[d];
+            if (w.va && w.maxLevel >= 0) { writePerfState(w.va, d, (uint32_t)w.maxLevel); w.voted = w.maxLevel; }
+        }
+        if (gState->l3.va && gState->l3.maxLevel >= 0) {
+            wr32(gState->l3.va, kRegL3Vote, (uint32_t)gState->l3.maxLevel);
+            gState->l3.voted = gState->l3.maxLevel;
+        }
+    }
     IOLockUnlock(gLock);
+    if (doDiagNow) {
+        IODelay(200);
+        runBootArchAndMemDiag();
+    }
     if (dt > 0 && cpu_to_processor != nullptr) {
         for (unsigned c = 0; c < kCpus; ++c) {
             if (busy[c] < 450u) continue;
@@ -707,6 +1198,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     native_cpufreq_stage = 1;
     gCapKHz = capMHz * 1000;
     for (unsigned d = 0; d < kDomains; ++d) mapWindow(gState->domain[d], kDomainBase[d]);
+    mapWindow(gState->l3, kL3Base);
     {
         DomainSnap pre;
         sampleDomains(pre);
@@ -716,12 +1208,195 @@ extern "C" void sheng_cpufreq_probe(void) {
               pre.st[2], pre.en[2], pre.ctrl[2], pre.ps[2][0],
               pre.st[3], pre.en[3], pre.ctrl[3], pre.ps[3][0], pre.ps[3][1], pre.ps[3][2]);
     }
+    if (gState->l3.va) {
+        uint32_t en = rd32(gState->l3.va, kRegEnable) & 1;
+        uint32_t st = (rd32(gState->l3.va, kRegDomainState) & 0xff) * kXoKHz / 1000;
+        uint32_t pv = rd32(gState->l3.va, kRegL3Vote) & 0xff;
+        uint32_t minK = 0xffffffffu, maxK = 0, prevK = 0;
+        unsigned cnt = 0;
+        for (unsigned i = 0; i < kLutEntries; ++i) {
+            uint32_t row = rd32(gState->l3.va, kRegFreqLut + i * 4);
+            uint32_t khz = lutKHz(row);
+            if (i > 0 && khz == prevK) break;
+            prevK = khz;
+            if (khz < minK) minK = khz;
+            if (khz > maxK) maxK = khz;
+            ++cnt;
+        }
+        IOLog("NT01_L3_PRE en=%u st=%u vote=%u lut_n=%u min=%u max=%u\n",
+              en, st, pv, cnt, cnt ? (minK / 1000) : 0u, maxK / 1000);
+    }
     gMode = mode;
+    for (unsigned d = 0; d < kDomains; ++d) {
+        const bool x4T = (d == 2 && gX4Turbo == 1);
+        const bool d3D = (d == 3 && !gD3CapKHz);
+        uint32_t c = x4T ? 3400000u : (gCapKHz ? gCapKHz : 3150000u);
+        if (d == 0 && gD0CapKHz) c = gD0CapKHz;
+        if (d == 3) c = gD3CapKHz ? gD3CapKHz : 3150000u;
+        cacheWindowLut(gState->domain[d], !x4T && !d3D, c);
+    }
+    if (gState->l3.va) {
+        cacheWindowLut(gState->l3, false, 0);
+    }
+    {
+        const Window &d2 = gState->domain[2];
+        const unsigned n = d2.lutCount;
+        auto idxOr = [&](unsigned off) { return (n > off) ? (n - 1u - off) : 0u; };
+        unsigned i0 = idxOr(0u), i1 = idxOr(1u), i2 = idxOr(2u), i3 = idxOr(3u);
+        IOLog("NT01_CF_D2_LUT n=%u max=%d/%u top=%u:%u:0x%x,%u:%u:0x%x,%u:%u:0x%x,%u:%u:0x%x\n",
+              n, d2.maxLevel, d2.maxLevel >= 0 ? d2.lutKHz[d2.maxLevel] / 1000u : 0u,
+              i0, d2.lutKHz[i0] / 1000u, d2.lutRaw[i0],
+              i1, d2.lutKHz[i1] / 1000u, d2.lutRaw[i1],
+              i2, d2.lutKHz[i2] / 1000u, d2.lutRaw[i2],
+              i3, d2.lutKHz[i3] / 1000u, d2.lutRaw[i3]);
+    }
     sheng_cpufreq_poll();
-    IOLog("NT01_CF_VOTED d0=%u/%d d1=%u/%d d2=%u/%d d3=%u/%d\n",
+    if (gMode == 4) {
+        resetGovWindowStats();
+        nanoseconds_to_absolutetime(650000000ULL, &gState->touchBoostDurAbs);
+        if (&native_hid_input_events != nullptr) gState->lastTouchCnt = native_hid_input_events[6];
+        if (&native_legacy_direct != nullptr) gState->lastDirFlips = native_legacy_direct[0];
+        gState->flipHoldTicks = 0u;
+        __atomic_store_n(&gState->needFastBoost, 1u, __ATOMIC_RELEASE);
+        nanoseconds_to_absolutetime(10000000ULL, &gState->govPeriodAbs);
+        uint64_t startDelayAbs = 0;
+        nanoseconds_to_absolutetime(2000000000ULL, &startDelayAbs);
+        gState->govCall = thread_call_allocate(cpufreqGovTick, nullptr);
+        if (gState->govCall) {
+            thread_call_enter_delayed(gState->govCall, mach_absolute_time() + startDelayAbs);
+        }
+    }
+    IOLog("NT01_CF_VOTED d0=%u/%d d1=%u/%d d2=%u/%d d3=%u/%d l3=%u/%d\n",
           gState->domain[0].votedKHz / 1000, gState->domain[0].voted,
           gState->domain[1].votedKHz / 1000, gState->domain[1].voted,
           gState->domain[2].votedKHz / 1000, gState->domain[2].voted,
-          gState->domain[3].votedKHz / 1000, gState->domain[3].voted);
+          gState->domain[3].votedKHz / 1000, gState->domain[3].voted,
+          gState->l3.votedKHz / 1000, gState->l3.voted);
     nt01_cpufreq_log("probe");
+}
+
+struct Nt01CpuSnapSlot {
+    int32_t pid;
+    int16_t pri;
+    uint8_t isIdle;
+    uint8_t uValid;
+    uint32_t userUs;
+    uint32_t sysUs;
+    uint32_t runUs;
+    uint32_t esr;
+    uint64_t tid;
+    uint64_t upc;
+    uint64_t ulr;
+    char pname[16];
+};
+
+extern "C" uint16_t nt01_cpufreq_domain_mhz(unsigned dom) {
+    if (!gState || dom >= kDomains) return 0u;
+    return static_cast<uint16_t>(gState->domain[dom].votedKHz / 1000u);
+}
+
+static inline uint32_t nt01TimeValUs(const time_value_t &tv) {
+    return static_cast<uint32_t>(static_cast<uint64_t>(tv.seconds) * 1000000ULL +
+                                 static_cast<uint32_t>(tv.microseconds));
+}
+
+extern "C" void nt01_cpufreq_sample_cpus(Nt01CpuSnapSlot *out, unsigned maxCpus) {
+    if (!out || maxCpus == 0u || cpu_to_processor == nullptr) return;
+    const unsigned n = (maxCpus < kCpus) ? maxCpus : kCpus;
+    for (unsigned c = 0; c < n; ++c) {
+        Nt01CpuSnapSlot &s = out[c];
+        s.pid = 0;
+        s.pri = 0;
+        s.isIdle = 1u;
+        s.uValid = 0u;
+        s.userUs = 0u;
+        s.sysUs = 0u;
+        s.runUs = 0u;
+        s.esr = 0u;
+        s.tid = 0ULL;
+        s.upc = 0ULL;
+        s.ulr = 0ULL;
+        s.pname[0] = '-';
+        s.pname[1] = '\0';
+        processor_t p = cpu_to_processor((int)c);
+        if (!p) continue;
+        const void *cd = cpu_datap ? cpu_datap((int)c) : nullptr;
+        const uintptr_t pAddr = reinterpret_cast<uintptr_t>(p);
+        s.pri = static_cast<int16_t>(*reinterpret_cast<const int32_t *>(pAddr + 0x28));
+        thread_t pActTh = *reinterpret_cast<const thread_t *>(pAddr + 0x08);
+        thread_t idleTh = *reinterpret_cast<const thread_t *>(pAddr + 0x10);
+        thread_t cdActTh = cd ? *reinterpret_cast<const thread_t *>(reinterpret_cast<uintptr_t>(cd) + 0x30) : nullptr;
+        thread_t actTh = cdActTh ? cdActTh : pActTh;
+        s.isIdle = (actTh == nullptr || actTh == idleTh) ? 1u : 0u;
+        if (!s.isIdle && actTh != nullptr) {
+            strlcpy(s.pname, "kern", sizeof(s.pname));
+            if (thread_tid != nullptr) s.tid = thread_tid(actTh);
+            {
+                time_value_t ut = {}, st = {}, rt = {};
+                thread_read_times(actTh, &ut, &st, &rt);
+                s.userUs = nt01TimeValUs(ut);
+                s.sysUs = nt01TimeValUs(st);
+                s.runUs = nt01TimeValUs(rt);
+            }
+            task_t task = get_threadtask(actTh);
+            struct proc *proc = (task && get_bsdtask_info) ? reinterpret_cast<struct proc *>(get_bsdtask_info(task)) : nullptr;
+            s.pid = (proc && proc_pid) ? proc_pid(proc) : 0;
+            if (s.pid > 0 && proc_name) {
+                s.pname[0] = '\0';
+                proc_name(s.pid, s.pname, sizeof(s.pname));
+                if (!s.pname[0]) strlcpy(s.pname, "?", sizeof(s.pname));
+            }
+            if (s.pid > 0 && find_user_regs != nullptr) {
+                const void *regs = find_user_regs(actTh);
+                const uintptr_t r = reinterpret_cast<uintptr_t>(regs);
+                if (r >= 0xfffffe0000000000ULL && (r & 0x7ULL) == 0ULL) {
+                    const uint32_t flavor = *reinterpret_cast<const uint32_t *>(r);
+                    if (flavor == 21u) {
+                        s.ulr = *reinterpret_cast<const uint64_t *>(r + 0xf8u);
+                        s.upc = *reinterpret_cast<const uint64_t *>(r + 0x108u);
+                        s.esr = static_cast<uint32_t>(*reinterpret_cast<const uint64_t *>(r + 0x120u));
+                        s.uValid = 1u;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static inline bool nt01DprofStrEq(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        if (*a++ != *b++) return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+extern "C" void nt01_cpufreq_kick_prof_cpus(void) {
+    if (cpu_to_processor == nullptr || cause_ast_check == nullptr ||
+        act_set_astbsd == nullptr || get_bsdtask_info == nullptr ||
+        proc_pid == nullptr || proc_name == nullptr) {
+        return;
+    }
+    char nm[16];
+    for (unsigned c = 0; c < kCpus; ++c) {
+        processor_t p = cpu_to_processor((int)c);
+        if (!p) continue;
+        const void *cd = cpu_datap ? cpu_datap((int)c) : nullptr;
+        const uintptr_t pAddr = reinterpret_cast<uintptr_t>(p);
+        thread_t pActTh = *reinterpret_cast<const thread_t *>(pAddr + 0x08);
+        thread_t idleTh = *reinterpret_cast<const thread_t *>(pAddr + 0x10);
+        thread_t cdActTh = cd ? *reinterpret_cast<const thread_t *>(reinterpret_cast<uintptr_t>(cd) + 0x30) : nullptr;
+        thread_t actTh = cdActTh ? cdActTh : pActTh;
+        if (actTh == nullptr || actTh == idleTh) continue;
+        task_t task = get_threadtask(actTh);
+        struct proc *proc = task ? reinterpret_cast<struct proc *>(get_bsdtask_info(task)) : nullptr;
+        const int pid = proc ? proc_pid(proc) : 0;
+        if (pid <= 0) continue;
+        nm[0] = '\0';
+        proc_name(pid, nm, sizeof(nm));
+        if (nt01DprofStrEq(nm, "SpringBoard") || nt01DprofStrEq(nm, "Preferences")) {
+            act_set_astbsd(actTh);
+            cause_ast_check(p);
+        }
+    }
 }

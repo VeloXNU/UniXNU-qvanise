@@ -113,6 +113,12 @@ extern "C" {volatile uint32_t native_legacy_formats[10];}
 static inline void countFormat(unsigned index) {native_legacy_formats[index]=native_legacy_formats[index]+1;}
 extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
 extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
+extern "C" uint32_t nt01_adreno_ubwc_gen(uint64_t linear_pa0) __attribute__((weak_import));
+extern "C" bool nt01_adreno_ubwc_request_snap(uint32_t timeoutMs) __attribute__((weak_import));
+extern "C" bool nt01_adreno_ubwc_acquire(uint64_t linear_pa0,uint64_t *pages_out,unsigned max_pages,
+    unsigned *page_count_out,uint32_t *data_off_out,uint32_t *data_pitch_out,
+    uint32_t *meta_off_out,uint32_t *meta_pitch_out,uint32_t *gen_out,void **hold_out) __attribute__((weak_import));
+extern "C" void nt01_adreno_ubwc_release(void *hold) __attribute__((weak_import));
 static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
 {
     static OSObject *seen[4];
@@ -480,7 +486,16 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // Direct scanout state, used on the work loop only. DPU 9.2 inside the MDP block (0xae01000): VIG 0 and 1 at 0x4000 and 0x6000 (source
     // address 0 at +0x14, stride 0 at +0x24; VIG 1 takes the right half through its own source x), CTL 0 at 0x15000 (flush at +0x18, VIG 0
     // and 1 are bits 0 and 1). i562: a flush of the two pipes latched within 5.4 ms with no start (the panel refreshes by itself).
-    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint32_t stride;uint64_t used,physical;};
+    struct DirectSlot {
+        OSObject *surface;
+        IOMemoryDescriptor *memory;
+        uint32_t iova;
+        uint32_t stride;
+        uint64_t used,physical;
+        bool isUbwc,stale;
+        uint32_t ubwcGen,dataOff,dataPitch,metaOff,metaPitch;
+        void *ubwcHold;
+    };
     static constexpr unsigned kDirectSlots=4;
     DirectSlot directSlots[kDirectSlots]={};
     IOMemoryMap *mdpMap=nullptr;
@@ -551,6 +566,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     IOInterruptEventSource *vsyncWakeSource=nullptr;
     thread_call_t latchExactCall=nullptr;
     bool directOn=false,directBoot=true,directRetired=false,latchPllEnabled=true;
+    bool dpuUbwcEnabled=false,dpuUbwcSwap=true,shownUbwc=false;
+    uint32_t vigBaseFmt[2]={},vigBaseUnpack[2]={},vigUbwcUnpack[2]={},vigBaseOp[2]={},vigBaseUbwcCtrl[2]={},vigBaseFetchCfg[2]={};
+    uint32_t ubwcFlips=0,ubwcErrs=0;
     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
     void startDirect() {
         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
@@ -615,6 +633,45 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         IOLog("NT01_DPU_IRQ_INIT en=%u hw0=0x%x rc=0x%x prior=0x%x topen=0x%x->0x%x topst=0x%x line=%u\n",
               dpuIrq,hw0,unsigned(attachRc),prior,topen0,mdp[kDpuTopIntrEn/4],topst0,line0);
+        unsigned ubwcArg=1u,ubwcSwapArg=1u;
+        PE_parse_boot_argn("dpu-ubwc",&ubwcArg,sizeof(ubwcArg));
+        PE_parse_boot_argn("dpu-ubwc-swap",&ubwcSwapArg,sizeof(ubwcSwapArg));
+        dpuUbwcEnabled=(ubwcArg!=0u);
+        dpuUbwcSwap=(ubwcSwapArg!=0u);
+        auto swapRb=[](uint32_t pat)->uint32_t {
+            uint32_t out=0u;
+            for(unsigned s=0u;s<32u;s+=8u) {
+                uint32_t c=(pat>>s)&0xffu;
+                if(c==1u)c=2u;else if(c==2u)c=1u;
+                out|=(c<<s);
+            }
+            return out;
+        };
+        for(unsigned i=0;i<2;++i) {
+            const uint32_t vig=kVig[i];
+            vigBaseFmt[i]=mdp[(vig+0x30)/4];
+            vigBaseUnpack[i]=mdp[(vig+0x34)/4];
+            vigUbwcUnpack[i]=dpuUbwcSwap?swapRb(vigBaseUnpack[i]):vigBaseUnpack[i];
+            vigBaseOp[i]=mdp[(vig+0x38)/4];
+            vigBaseUbwcCtrl[i]=mdp[(vig+0x44)/4];
+            vigBaseFetchCfg[i]=mdp[(vig+0x48)/4];
+            IOLog("NT01_DPU_VIG_INIT p=%u en=%u swap=%u sz=0x%x xy=0x%x out=0x%x fmt=0x%x unp=0x%x->0x%x op=0x%x uctrl=0x%x fcfg=0x%x uerr=0x%x\n",
+                  i,dpuUbwcEnabled?1u:0u,dpuUbwcSwap?1u:0u,
+                  mdp[(vig+0x00)/4],mdp[(vig+0x04)/4],mdp[(vig+0x08)/4],
+                  vigBaseFmt[i],vigBaseUnpack[i],vigUbwcUnpack[i],vigBaseOp[i],
+                  vigBaseUbwcCtrl[i],vigBaseFetchCfg[i],mdp[(vig+0x138)/4]);
+        }
+        if(mdss) {
+            const uint32_t decVer=mdss[0x58/4],mStat0=mdss[0x144/4],mCtrl20=mdss[0x150/4],mPred0=mdss[0x154/4];
+            if(dpuUbwcEnabled) {
+                mdss[0x144/4]=0x103eu;
+                mdss[0x150/4]=3u;
+                mdss[0x154/4]=1u;
+                __asm__ volatile("dsb sy" ::: "memory");
+            }
+            IOLog("NT01_DPU_MDSS_UBWC dec=0x%x stat=0x%x->0x%x ctrl2=0x%x->0x%x pred=0x%x->0x%x\n",
+                  decVer,mStat0,mdss[0x144/4],mCtrl20,mdss[0x150/4],mPred0,mdss[0x154/4]);
+        }
     }
     // The diagnostic screenshot reads the boot memory, which the display no longer scans: draw the surface on screen into it (rows of the
     // visible width) so the picture shows what the panel shows.
@@ -628,32 +685,112 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         for(uint32_t y=0;y<height && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
             if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(width)*4)!=uint64_t(width)*4)return;
     }
-    void flip(uint32_t iova,uint32_t stride) {
-        if(directBoot || stride!=shownStride) {
+    void flip(uint32_t iova,uint32_t stride,const DirectSlot *ubwcSlot=nullptr) {
+        const bool wantUbwc=(ubwcSlot && ubwcSlot->isUbwc);
+        if(directBoot || stride!=shownStride || wantUbwc!=shownUbwc) {
             for(unsigned waited=0;waited<16000 && (mdp[kCtlFlush/4]&0x3);waited+=50)IODelay(50);
         }
         shownStride=stride;
-        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}
+        shownUbwc=wantUbwc;
+        for(unsigned i=0;i<2;++i) {
+            const uint32_t vig=kVig[i];
+            if(wantUbwc) {
+                mdp[(vig+0x14)/4]=iova+ubwcSlot->dataOff;
+                mdp[(vig+0x18)/4]=0u;
+                mdp[(vig+0x1c)/4]=iova+ubwcSlot->metaOff;
+                mdp[(vig+0x20)/4]=0u;
+                mdp[(vig+0x24)/4]=ubwcSlot->dataPitch&0xffffu;
+                mdp[(vig+0x28)/4]=ubwcSlot->metaPitch&0xffffu;
+                mdp[(vig+0x30)/4]=(vigBaseFmt[i]&~(3u<<30))|(2u<<30);
+                mdp[(vig+0x34)/4]=vigUbwcUnpack[i];
+                mdp[(vig+0x38)/4]=vigBaseOp[i]|1u;
+                mdp[(vig+0x44)/4]=0x40000000u;
+                mdp[(vig+0x48)/4]=0x000c0087u;
+            } else {
+                mdp[(vig+0x14)/4]=iova;
+                mdp[(vig+0x18)/4]=0u;
+                mdp[(vig+0x1c)/4]=0u;
+                mdp[(vig+0x20)/4]=0u;
+                mdp[(vig+0x24)/4]=stride&0xffffu;
+                mdp[(vig+0x28)/4]=0u;
+                mdp[(vig+0x30)/4]=vigBaseFmt[i];
+                mdp[(vig+0x34)/4]=vigBaseUnpack[i];
+                mdp[(vig+0x38)/4]=vigBaseOp[i];
+                mdp[(vig+0x44)/4]=vigBaseUbwcCtrl[i];
+                mdp[(vig+0x48)/4]=vigBaseFetchCfg[i];
+            }
+        }
         __asm__ volatile("dsb sy" ::: "memory");
         mdp[kCtlFlush/4]=0x3;
         __asm__ volatile("dsb sy" ::: "memory");
+        if(wantUbwc) {
+            ++ubwcFlips;
+            const uint32_t err0=mdp[(kVig[0]+0x138)/4];
+            const uint32_t err1=mdp[(kVig[1]+0x138)/4];
+            const bool hasErr=(err0|err1)!=0u;
+            if(hasErr)++ubwcErrs;
+            if(ubwcFlips<=3u || ubwcFlips==60u || ubwcFlips==300u || (hasErr && ubwcErrs<=8u)) {
+                IOLog("NT01_DPU_UBWC_FLIP n=%u iova=0x%x data=%u/%u meta=%u/%u gen=%u err=0x%x/0x%x tot_err=%u\n",
+                      ubwcFlips,iova,ubwcSlot->dataOff,ubwcSlot->dataPitch,
+                      ubwcSlot->metaOff,ubwcSlot->metaPitch,ubwcSlot->ubwcGen,err0,err1,ubwcErrs);
+            }
+        }
     }
     // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
         ++directClock;
         int pick=-1;
-        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){directSlots[k].used=directClock;return int(k);}
         for(unsigned k=0;k<kDirectSlots;++k) {
-            if(int(k)==shownSlot || int(k)==pendingSlot)continue;
-            if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
+            if(!directSlots[k].stale && directSlots[k].surface==surface && directSlots[k].memory==memory) {
+                const uint32_t curGen=(dpuUbwcEnabled && &nt01_adreno_ubwc_gen)
+                    ?nt01_adreno_ubwc_gen(directSlots[k].physical):0u;
+                if(curGen==directSlots[k].ubwcGen) {
+                    directSlots[k].used=directClock;
+                    return int(k);
+                }
+                if(int(k)==shownSlot || int(k)==pendingSlot) {
+                    directSlots[k].stale=true;
+                } else {
+                    pick=int(k);
+                }
+                break;
+            }
+        }
+        if(pick<0) {
+            for(unsigned k=0;k<kDirectSlots;++k) {
+                if(int(k)==shownSlot || int(k)==pendingSlot)continue;
+                if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
+            }
         }
         if(pick<0)return -1;
         DirectSlot &slot=directSlots[pick];
+        if(slot.ubwcHold) {
+            if(&nt01_adreno_ubwc_release)nt01_adreno_ubwc_release(slot.ubwcHold);
+            slot.ubwcHold=nullptr;
+        }
         if(slot.surface) {
             slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
             native_legacy_direct[6]=native_legacy_direct[6]+1;
         }
+        slot.isUbwc=false;slot.stale=false;slot.ubwcGen=0u;
         if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+        IOByteCount seg0Len=0;
+        const addr64_t linearPa0=memory->getPhysicalSegment(0,&seg0Len,kIOMemoryMapperNone);
+        if(dpuUbwcEnabled && &nt01_adreno_ubwc_acquire && linearPa0 && !(linearPa0&0xfffULL)) {
+            unsigned ubwcCount=0;
+            uint32_t dOff=0,dPitch=0,mOff=0,mPitch=0,uGen=0;
+            void *uHold=nullptr;
+            if(nt01_adreno_ubwc_acquire(linearPa0,directPages,8192u,&ubwcCount,&dOff,&dPitch,&mOff,&mPitch,&uGen,&uHold)) {
+                const uint32_t uIova=native_ufs_dpu_map(unsigned(pick),directPages,ubwcCount);
+                if(uIova) {
+                    surface->retain();memory->retain();
+                    slot={surface,memory,uIova,0u,directClock,linearPa0,true,false,uGen,dOff,dPitch,mOff,mPitch,uHold};
+                    native_legacy_direct[1]=native_legacy_direct[1]+1;
+                    return pick;
+                }
+                if(&nt01_adreno_ubwc_release)nt01_adreno_ubwc_release(uHold);
+            }
+        }
         unsigned count=0;bool ok=true;
         for(IOByteCount offset=0;offset<memory->getLength() && ok;) {
             IOByteCount length=0;
@@ -665,7 +802,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
         if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
         surface->retain();memory->retain();
-        slot={surface,memory,iova,0u,directClock,directPages[0]};
+        slot={surface,memory,iova,0u,directClock,directPages[0],false,false,0u,0u,0u,0u,0u,nullptr};
         native_legacy_direct[1]=native_legacy_direct[1]+1;
         return pick;
     }
@@ -890,12 +1027,24 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
         native_legacy_direct[5]=native_legacy_direct[5]+us;
         if(latchSwapId && nt01FrameInfoEnabled()) {
+            static uint32_t fiLeadUs=0xffffffffu;
+            static uint64_t fiLeadAbs=0;
+            if(fiLeadUs==0xffffffffu) {
+                uint32_t v=0u;
+                PE_parse_boot_argn("fi-lead",&v,sizeof(v));
+                if(v>4000u)v=4000u;
+                nanoseconds_to_absolutetime(uint64_t(v)*1000ull,&fiLeadAbs);
+                fiLeadUs=v;
+                IOLog("NT01_FI_LEAD us=%u\n",fiLeadUs);
+            }
             const uint64_t nowAbs=mach_absolute_time();
             const uint64_t nowCont=mach_continuous_time();
             const uint64_t vblankAbs=computeVblankAbs(nowAbs);
             const uint64_t presCont=absToContClamped(vblankAbs,nowAbs,nowCont);
+            const uint64_t repPres=(presCont>fiLeadAbs)?(presCont-fiLeadAbs):presCont;
             const uint64_t reqCont=(latchStartCont && latchStartCont<=presCont)?latchStartCont:presCont;
-            dispatchFrameInfo(latchSwapId,presCont,reqCont,presCont);
+            const uint64_t repReq=(reqCont<=repPres)?reqCont:repPres;
+            dispatchFrameInfo(latchSwapId,repPres,repReq,repPres);
         }
         latchSwapId=0;latchStartCont=0;
         shownSlot=pendingSlot;pendingSlot=-1;
@@ -1008,6 +1157,10 @@ public:
         *outAlloc=nullptr;*outAllocBytes=0;
         IOWorkLoop *loop=getWorkLoop();
         if(!loop)return -1;
+        if(directOn && !directBoot && shownUbwc) {
+            if(&nt01_adreno_ubwc_request_snap)(void)nt01_adreno_ubwc_request_snap(250);
+            else IOSleep(100);
+        }
         struct SnapPin {
             NativeLegacyDisplay *self;
             IOMemoryDescriptor *mem;
@@ -1168,6 +1321,18 @@ public:
         transferred=false;for(auto &entry: validated)entry=nullptr;for(auto &s: gValidatedEncSeq)s=0;for(auto &f: gValidatedFence)f=0;gpuRequest=nullptr;gpuRetired=false;
         snapPinActive=false;snapPinSlot=-1;
         directToBoot();latchRequest=nullptr;latchSwapId=0;latchStartCont=0;fiLastSentSwapId=0;pendingSlot=-1;directRetired=false;
+        for(unsigned k=0;k<kDirectSlots;++k) {
+            if(directSlots[k].ubwcHold) {
+                if(&nt01_adreno_ubwc_release)nt01_adreno_ubwc_release(directSlots[k].ubwcHold);
+                directSlots[k].ubwcHold=nullptr;
+            }
+            if(directSlots[k].surface) {
+                directSlots[k].memory->complete();
+                OSSafeReleaseNULL(directSlots[k].memory);
+                OSSafeReleaseNULL(directSlots[k].surface);
+            }
+            directSlots[k]={};
+        }
         if(__atomic_exchange_n(&gDpuIrqEnabled,0u,__ATOMIC_ACQ_REL)) {
             if(mdp){mdp[kDpuTopIntrEn/4]=mdp[kDpuTopIntrEn/4]&~kDpuIntfVsyncBit;__asm__ volatile("dsb sy" ::: "memory");}
             if(&armcpu_spi_mask_owned)armcpu_spi_mask_owned(kDpuMdssSpiIntid,&gDpuIrqCookie,true);
@@ -1419,7 +1584,7 @@ public:
             if(slot>=0) {
                 native_legacy_swap_stage(1);
                 directSlots[slot].stride=uint32_t(sourceStride);
-                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
+                flip(directSlots[slot].iova,uint32_t(sourceStride),&directSlots[slot]);directBoot=false;
                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
                 stat(9);note(4,slot,request);noteFlipDelay(request);
                 shadowValid=false;pendingSlot=slot;latchRequest=request;transferred=true;

@@ -18,6 +18,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <mach/kmod.h>
 #include <kern/task.h>
+#include <kern/thread.h>
 
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *,
     const NativeAdrenoRingClock *, const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *,

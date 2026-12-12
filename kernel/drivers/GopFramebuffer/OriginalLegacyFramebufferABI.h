@@ -228,7 +228,11 @@ static constexpr unsigned kLegacyDefaultSurface=7000;
 #define create_default_fb_surface create_default_fb_surface
 class IOMobileFramebufferLegacy : public IOService {
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
+#if defined(NT01_IPSW_24B156)
+ unsigned char originalPrivate[0x1de0-sizeof(IOService)];
+#else
  unsigned char originalPrivate[0x1dd8-sizeof(IOService)];
+#endif
 public:
  bool installDefaultSurface(uint32_t width,uint32_t height) {
   auto self=reinterpret_cast<unsigned char *>(this);
@@ -491,4 +495,8 @@ public:
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque377();
  virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque378();
 };
+#if defined(NT01_IPSW_24B156)
+static_assert(sizeof(IOMobileFramebufferLegacy)==0x1de0,"Actual original instance extent");
+#else
 static_assert(sizeof(IOMobileFramebufferLegacy)==0x1dd8,"Actual original instance extent");
+#endif
