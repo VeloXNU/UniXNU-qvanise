@@ -1,0 +1,22 @@
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 8ed9457..db1be79 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -92,11 +92,16 @@
+ #include <arm64/ppl/uat.h>
+ #endif
+ #else
+-/* Public source omits the SART DMA filter; non-Apple SoCs have none. */
++/* Public source omits the SART/UAT DMA filters; non-Apple SoCs have none. */
+ static inline void
+ sart_bootstrap(void)
+ {
+ }
++
++static inline void
++uat_bootstrap(void)
++{
++}
+ #endif
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR)

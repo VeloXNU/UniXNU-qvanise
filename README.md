@@ -1,18 +1,27 @@
 # UniXNU-qvanise
 
 <p>
-  <img alt="OS" src="https://img.shields.io/badge/OS-iPadOS%2027.2.1%20(24B156%20%C2%B7%20Darwin%2025.5.0)-0284C7?style=flat-square">
+  <img alt="OS" src="https://img.shields.io/badge/OS-iPadOS%2027.2.1%20%26%2018.6.2-0284C7?style=flat-square">
   <img alt="SoC" src="https://img.shields.io/badge/SoC-SM8650%20%C2%B7%20Adreno%20750-6366F1?style=flat-square">
   <img alt="Baseline" src="https://img.shields.io/badge/Baseline-rev%2046%20%C2%B7%2020%2F20%20PASS-059669?style=flat-square">
   <img alt="GPU" src="https://img.shields.io/badge/GPU%20100%25-UBWC%204.0%20%2B%20HW%20Preempt-2563EB?style=flat-square">
-  <img alt="120Hz" src="https://img.shields.io/badge/120Hz%20Steady--State-Up%20to%20119.9%20FPS-0EA5E9?style=flat-square">
+  <img alt="120Hz" src="https://img.shields.io/badge/120Hz-Up%20to%20120.0%20FPS-0EA5E9?style=flat-square">
   <img alt="Kernel" src="https://img.shields.io/badge/Kernel-Native%2016KB%20XNU-1E293B?style=flat-square">
 </p>
 
-Reference Qualcomm Snapdragon 8 Gen 3 (`SM8650`, Adreno 750) device port for **nubia Pad Pro (`qvanise`)** running **`iPadOS 27.2.1` (`24B156`, Darwin `25.5.0`, `arm64e`)**, published under [VeloXNU](https://github.com/VeloXNU) with `unixnu` ecosystem compatibility.
+Reference Qualcomm Snapdragon 8 Gen 3 (`SM8650`, Adreno 750) multi-OS device port for **nubia Pad Pro (`qvanise`)**, supporting both **`iPadOS 27.2.1` (`24B156`, Darwin `25.5.0`)** and **`iPadOS 18.6.2` (`22G100`, Darwin `24.6.0`)** on `arm64e`, published under [VeloXNU](https://github.com/VeloXNU) with `unixnu` ecosystem compatibility.
 
 > **GitHub Topic**: `unixnu` (required for UniXNU device catalog discovery).  
-> **Latest Milestone Report (`rev 46`)**: [**`docs/PROGRESS-REPORT-REV46.md`**](docs/PROGRESS-REPORT-REV46.md) · *(Previous iPadOS 27.0.1 report: [`docs/PROGRESS-REPORT-REV45.md`](docs/PROGRESS-REPORT-REV45.md))*
+> **Verified Reports**: [**iPadOS 27.2.1 (`rev 46`)**](docs/PROGRESS-REPORT-REV46.md) · [**iPadOS 18.6.2 (`22G100`)**](docs/PROGRESS-REPORT-IPADOS18.md) · *(Previous 27.0.1 report: [`docs/PROGRESS-REPORT-REV45.md`](docs/PROGRESS-REPORT-REV45.md))*
+
+---
+
+## Supported OS Profiles (Multi-OS Matrix)
+
+| OS Release | Kernel / Build | Status | Hardware Benchmark (`Adreno 750` + `metal2adreno` ABI 11) | Profile & Detailed Report |
+| :--- | :--- | :---: | :--- | :--- |
+| **`iPadOS 27.2.1`** | `24B156` (`Darwin 25.5.0`, XNU `12377` Native 16KB) | **Default (`rev 46`)** | `20/20` PASS (`0x6ba66d91`), `110.5 FPS` active / **`119.9 FPS` warm `CC_DRAG`**, `99.2%` HW preempt, `0` errors / `0` SMMU faults | `kernel/` · [`docs/PROGRESS-REPORT-REV46.md`](docs/PROGRESS-REPORT-REV46.md) |
+| **`iPadOS 18.6.2`** | `22G100` (`Darwin 24.6.0`, `xnu-11417.140.69`) | **120Hz Bring-Up** | `105.4 FPS` overall / `116.0 FPS` active / **`120.0 FPS` `CC_DRAG` (`0` drops, `119.7` 1%-low)** (`0x6bac40c1`), **`100.0%` (`896/896`)** HW preempt, `0` SMMU faults | [`os/ipados-18.6.2-22G100/`](os/ipados-18.6.2-22G100/) · [`docs/PROGRESS-REPORT-IPADOS18.md`](docs/PROGRESS-REPORT-IPADOS18.md) |
 
 ---
 

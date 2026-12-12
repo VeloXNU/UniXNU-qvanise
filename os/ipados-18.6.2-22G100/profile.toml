@@ -1,0 +1,154 @@
+["os"]
+"name" = "ipados-18.6.2-22G100"
+"arch" = "arm64e"
+"darwin" = "24.6.0"
+"xnu_version" = "11417.140.69"
+"xnu_revision" = "43a90889846e00bfb5cf1d255cdc0a701a1e05a4"
+# 11417.140.69 carries iokit/DriverKit/*.h; EXTERNAL_HEADERS/TrustCache comes from xnu-8796.101.5.
+"driverkit_tag" = "xnu-11417.140.69"
+"trustcache_tag" = "xnu-8796.101.5"
+"ios_version" = "18.0"
+"abi" = []
+
+
+["ipsw"]
+"url" = "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20862/BF8D92CD-F191-40D3-B49E-7D875A47CE30/iPad_Pro_M4_18.6.2_22G100_Restore.ipsw"
+"product" = "iPad16,3"
+"version" = "18.6.2"
+"build" = "22G100"
+"device_class" = "j717ap"
+"chip_id" = 33074
+"board_id" = 8
+"fetch" = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+
+["kernel"]
+
+["kernel"."prelink"]
+"tool" = "kits/XnuPrelink/emit_prelink.py"
+"kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+"kernelcache_sha256" = "d17ee95c8785810f0cb1515f194d5480ce9d9d3f73ec4597fecdc66500b988c6"
+"slide" = "-0x1000000"
+# Verified in 22G100 kernelcache: com.apple.driver.AppleMobileFileIntegrity is present
+# (__TEXT_EXEC 0xfffffe00095ba720..0xfffffe00095e10f8, _PrelinkKmodInfo 0xfffffe000b24baa8, raw start offset +0x25cf464).
+# TODO: disassemble AMFI _start / __realmain in Phase 1C to check if early_security_init override is needed.
+# Note: iPad16,3 (j717ap) uses AppleHIDTransport/AppleTopCaseHIDEventDriver and omits com.apple.iokit.IOHIDEventDriver.
+"roots" = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+]
+
+# Stock StaticTrustCache IM4P payload sha256: cea3d5d0b502fca01ca22d5124e20ce940ff15d9329c5900389e4fbeb1314cf3
+# Stock Cryptex1,SystemTrustCache IM4P payload sha256: f3bf7e588914a25932381ca56529107d9bb35a22eb0095a215d8149c7b5152dc
+
+
+["adt"]
+
+["adt"."root"]
+
+["adt"."root"."string"]
+"model" = "iPad16,3"
+"target-type" = "J717"
+"compatible" = "J717AP"
+
+
+["adt"."chosen"]
+
+["adt"."chosen"."string"]
+"osenvironment" = "main"
+"crypto-hash-method" = "sha2-384"
+
+
+["adt"."chosen"."u32"]
+"certificate-production-status" = 0
+"effective-production-status-ap" = 0
+"certificate-security-mode" = 1
+"effective-security-mode-sep" = 1
+"amfi-only-platform-code" = 1
+
+
+# Compatible Apple OSS feed pins (libplatform & libdispatch updated to Sequoia 15.6 / xnu-11417.140.69 train).
+[[source]]
+name = "IOStorageFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOStorageFamily.git"
+ref = "IOStorageFamily-337.100.1"
+commit = "7edb88fbae296fb7c8ce2f64e115e116e566d51c"
+
+[[source]]
+name = "IOHIDFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IOHIDFamily.git"
+ref = "IOHIDFamily-2238.120.5"
+commit = "e31e90a24c27ad6cbe981650d12a1a4124065b03"
+
+[[source]]
+name = "libplatform"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libplatform.git"
+ref = "libplatform-349.140.6"
+commit = "8b02fc711d41a40477bfe857dd39755f250d1d7e"
+
+[[source]]
+name = "libdispatch"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libdispatch.git"
+ref = "libdispatch-1521.140.2"
+commit = "934ff27e48ab7a6ee799442c5f19ebbb990567e8"
+
+[[source]]
+name = "AvailabilityVersions"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/AvailabilityVersions.git"
+ref = "AvailabilityVersions-157.2"
+commit = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
+
+[[source]]
+name = "libpthread"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/libpthread.git"
+ref = "libpthread-536"
+commit = "1ebf56b3a702df53213c2996e5e128a535d2577e"
+
+[userdata]
+# Disk images of this OS, in window order; OS=043-18695-102.dmg.aea (6979321856 B), Cryptex1,SystemOS=043-19485-102.dmg.aea (1677721600 B).
+windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true }]
+
+[root]
+# Populated from decrypted 043-18695-102.dmg ('CrystalG22G100.J717J718J720J721OS', role 0x1)
+# and 043-19485-102.dmg ('CrystalG22G100.J717J718J720J721SystemCryptex', role 0x0).
+os_volume_uuid = "CD7FC850-B3EC-4738-983F-1631D0CF88B4"
+os_image_sha256 = "553b7abcc469dcac7a58ac9daab21988bbd054d4af18315ce6b274de291974dd"
+systemos_volume_uuid = "BC2BD014-997F-4773-A3C2-E6D4430ABED6"
+systemos_image_sha256 = "e2c0e4269c735079d5406953936a8a5f9ff1dd6afbf4a65f947fda9c02a83c9c"
+
+[payload.adt]
+root_match_volume_uuid = "CD7FC850-B3EC-4738-983F-1631D0CF88B4"

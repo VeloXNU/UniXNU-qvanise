@@ -1,0 +1,152 @@
+# 4-Scene Hitch & 1% Low Long Benchmark (Portrait 1800x2880 -> 30479x20319)
+# Keeps original repro_4scenes_hitch.txt intra-gesture settle timings so gestures & dismissals stay deterministic.
+sleep 6000
+
+# ---------------------------------------------------------------------------
+# Scene 2: NOTIF_DRAG — Continuous Notification Center pull-down & dismiss (13 swipes, ends open)
+# ---------------------------------------------------------------------------
+phase NOTIF_DRAG
+swipe 10000 15 10000 15500 45
+sleep 80
+swipe 15240 19800 15240 4500 40
+sleep 80
+swipe 10000 15 10000 15500 45
+sleep 80
+swipe 15240 19800 15240 4500 40
+sleep 80
+swipe 10000 15 10000 15500 45
+sleep 80
+swipe 15240 19800 15240 4500 40
+sleep 80
+swipe 10000 15 10000 15500 45
+sleep 80
+swipe 15240 19800 15240 4500 40
+sleep 80
+swipe 10000 15 10000 15500 45
+sleep 80
+swipe 15240 19800 15240 4500 40
+sleep 80
+swipe 10000 15 10000 15500 45
+sleep 80
+swipe 15240 19800 15240 4500 40
+sleep 80
+swipe 10000 15 10000 15500 45
+end_phase
+
+sleep 400
+screenshot verify_notif 2 0
+sleep 150
+swipe 15240 19800 15240 4500 38
+sleep 600
+
+# ---------------------------------------------------------------------------
+# Scene 3: APP_LIB — Continuous Home pages <-> App Library swipes (13 swipes, ends on App Library)
+# ---------------------------------------------------------------------------
+phase APP_LIB
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+end_phase
+
+sleep 400
+screenshot verify_applib 2 0
+sleep 150
+swipe 4000 10160 26000 10160 36
+sleep 400
+swipe 4000 10160 26000 10160 36
+sleep 600
+
+# ---------------------------------------------------------------------------
+# Scene 4: CC_DRAG — Pull down Control Center from top-right corner & dismiss (7 pairs + final open)
+# ---------------------------------------------------------------------------
+phase CC_DRAG
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+sleep 100
+tap 2000 16000 6
+sleep 280
+swipe 27800 15 27800 8500 42
+end_phase
+
+sleep 400
+screenshot verify_cc 2 0
+sleep 150
+tap 2000 16000 6
+sleep 600
+# ---------------------------------------------------------------------------
+# Scene 5: HOME_SWIPE — Repeated Home Page 1 <-> Page 2 swipes (6 round-trips = 12 swipes)
+# ---------------------------------------------------------------------------
+phase HOME_SWIPE
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+swipe 26000 10160 4000 10160 44
+sleep 80
+swipe 4000 10160 26000 10160 44
+sleep 80
+end_phase
+
+sleep 400
+screenshot verify_home_end 2 0

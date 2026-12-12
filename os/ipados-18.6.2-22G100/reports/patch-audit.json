@@ -1,0 +1,1584 @@
+{
+  "total": 127,
+  "counts": {
+    "CONFLICT": 47,
+    "CLEAN": 68,
+    "CONFLICT_FUZZ_C1_OK": 8,
+    "ALT_10063_OK": 1,
+    "DROP_NOT_NEEDED": 3
+  },
+  "patches": [
+    {
+      "group": "core-arm64e",
+      "name": "bcm2837-machine-config.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/bcm2837-machine-config.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "config/MASTER.arm64.bcm2837",
+        "makedefs/MakeInc.def",
+        "osfmk/arm64/proc_reg.h",
+        "pexpert/pexpert/arm64/BCM2837.h",
+        "pexpert/pexpert/arm64/Makefile",
+        "pexpert/pexpert/arm64/board_config.h"
+      ],
+      "error": "error: patch failed: makedefs/MakeInc.def:29\nerror: makedefs/MakeInc.def: patch does not apply\nerror: patch failed: osfmk/arm64/proc_reg.h:243\nerror: osfmk/arm64/proc_reg.h: patch does not apply\nerror: patch failed: pexpert/pexpert/arm64/Makefile:33\nerror: pexpert/pexpert/arm64/Makefile: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "local-availability.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/local-availability.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/sys/make_symbol_aliasing.sh"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "cxx-flag-dependencies.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/cxx-flag-dependencies.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/conf/Makefile.template",
+        "iokit/conf/Makefile.template",
+        "libkern/conf/Makefile.template",
+        "libsa/conf/Makefile.template",
+        "osfmk/conf/Makefile.template",
+        "pexpert/conf/Makefile.template",
+        "san/conf/Makefile.template",
+        "security/conf/Makefile.template"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "external-archive-dependencies.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/external-archive-dependencies.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "makedefs/MakeInc.kernel"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "public-entitlements-header.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/public-entitlements-header.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "EXTERNAL_HEADERS/CoreEntitlements/CoreEntitlements.h",
+        "bsd/kern/kern_exec.c",
+        "bsd/net/necp_client.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "apple-only-cpu-tunables.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/apple-only-cpu-tunables.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm64/start.s"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "non-apple-cache-monitor.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/non-apple-cache-monitor.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm64/arm_vm_init.c",
+        "osfmk/arm64/caches_asm.s"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-4k-bootstrap-capacity.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-4k-bootstrap-capacity.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm/pmap/pmap.h",
+        "osfmk/arm64/genassym.c",
+        "osfmk/arm64/start.s"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-dt-panic-region.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-dt-panic-region.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "pexpert/arm/pe_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "armvirt-platform-personality.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/armvirt-platform-personality.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/KernelConfigTables.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-aes-personality.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-aes-personality.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/KernelConfigTables.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "null-root-media.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/null-root-media.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/Kernel/IOService.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzx-pmap-sync-64bit-pa.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzx-pmap-sync-64bit-pa.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm/pmap/pmap.c",
+        "osfmk/arm64/sptm/pmap/pmap.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-quiet-managed-page-report.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-quiet-managed-page-report.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/Kernel/IOMemoryDescriptor.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-priv-work-interval.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-priv-work-interval.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/kern_priv.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-work-interval-instance.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-work-interval-instance.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/sys_work_interval.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-work-interval-soft-fail.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-work-interval-soft-fail.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/kern/work_interval.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "kernel-sdk-root.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/kernel-sdk-root.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "makedefs/MakeInc.def"
+      ],
+      "error": "error: patch failed: makedefs/MakeInc.def:1228\nerror: makedefs/MakeInc.def: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/kernel-sdk-root.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "source-machine-layer.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/source-machine-layer.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "config/MASTER",
+        "osfmk/conf/files.arm64"
+      ],
+      "error": "error: patch failed: osfmk/conf/files.arm64:35\nerror: osfmk/conf/files.arm64: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/source-machine-layer.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-pac-keys.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-pac-keys.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/arm/machine_routines_apple.c",
+        "osfmk/arm64/machine_routines_asm.s",
+        "osfmk/arm64/pac_asm.h",
+        "osfmk/arm64/start.s",
+        "pexpert/pexpert/arm64/BCM2837.h"
+      ],
+      "error": "error: pexpert/pexpert/arm64/BCM2837.h: No such file or directory",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-pac-arm64-user-jop.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-pac-arm64-user-jop.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "osfmk/arm64/locore.s"
+      ],
+      "error": "error: patch failed: osfmk/arm64/locore.s:2055\nerror: osfmk/arm64/locore.s: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-at-par-sync.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-at-par-sync.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm64/machine_routines_asm.s"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "public-entitlements-v2-header.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/public-entitlements-v2-header.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "EXTERNAL_HEADERS/CoreEntitlements/V2/API.h",
+        "EXTERNAL_HEADERS/CoreEntitlements/V2/Kernel.h"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "no-apple-cpu-counters.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/no-apple-cpu-counters.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "config/MASTER.arm64.bcm2837",
+        "pexpert/pexpert/arm64/BCM2837.h"
+      ],
+      "error": "error: config/MASTER.arm64.bcm2837: No such file or directory\nerror: pexpert/pexpert/arm64/BCM2837.h: No such file or directory",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "apple-only-core-type.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/apple-only-core-type.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "pexpert/pexpert/arm64/apple_arm64_cpu.h"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "public-pmap-sart.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/public-pmap-sart.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "osfmk/arm/pmap/pmap.c"
+      ],
+      "error": "error: patch failed: osfmk/arm/pmap/pmap.c:84\nerror: osfmk/arm/pmap/pmap.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "public-pmap-without-monitor.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/public-pmap-without-monitor.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm/pmap/pmap.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "optional-kernel-support-archive.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/optional-kernel-support-archive.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "makedefs/MakeInc.def"
+      ],
+      "error": "error: patch failed: makedefs/MakeInc.def:1153\nerror: makedefs/MakeInc.def: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "public-missing-definitions.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/public-missing-definitions.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "osfmk/arm/machine_routines_common.c",
+        "osfmk/arm/pmap/pmap.c"
+      ],
+      "error": "error: patch failed: osfmk/arm/pmap/pmap.c:15285\nerror: osfmk/arm/pmap/pmap.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "source-corecrypto14-bootstrap.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/source-corecrypto14-bootstrap.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/prng/prng_random.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "source-pthread-bootstrap.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/source-pthread-bootstrap.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/source_pthread_bootstrap.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-arm-pan.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-arm-pan.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "pexpert/pexpert/arm64/BCM2837.h"
+      ],
+      "error": "error: pexpert/pexpert/arm64/BCM2837.h: No such file or directory",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/native-arm-pan.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "mockfs-intermediate-lookup.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/mockfs-intermediate-lookup.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/miscfs/mockfs/mockfs_vnops.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "mockfs-memory-device-width.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/mockfs-memory-device-width.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/miscfs/mockfs/mockfs_vfsops.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "mockfs-statfs.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/mockfs-statfs.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/miscfs/mockfs/mockfs_vfsops.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "mockfs-test-file.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/mockfs-test-file.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/miscfs/mockfs/mockfs_fsnode.c",
+        "bsd/miscfs/mockfs/mockfs_fsnode.h",
+        "bsd/miscfs/mockfs/mockfs_vfsops.c",
+        "bsd/miscfs/mockfs/mockfs_vnops.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "mockfs-typed-allocation.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/mockfs-typed-allocation.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/miscfs/mockfs/mockfs_fsnode.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-lookup-trace.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-lookup-trace.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/vfs/vfs_lookup.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-union-getattrlistbulk.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-union-getattrlistbulk.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/vfs/vfs_attrlist.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-union-lower-directory.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-union-lower-directory.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/vfs/vfs_lookup.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-union-statfs-fsid.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-union-statfs-fsid.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-work-interval-trace.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-work-interval-trace.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/sys_work_interval.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-component-load-probes.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-component-load-probes.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c",
+        "iokit/Kernel/IOUserClient.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-legacy-start.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-legacy-start.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-native-gpu-broker.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-native-gpu-broker.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-owner-boot-manifest.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-owner-boot-manifest.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/bsddev/IOKitBSDInit.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-owner-cache-carrier.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-owner-cache-carrier.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/vm/vm_unix.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-owner-root-binding-audit.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-owner-root-binding-audit.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-owner-root-crypto-probe.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-owner-root-crypto-probe.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-owner-z-air-init.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-owner-z-air-init.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzw-native-adreno-sandbox-grant.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/Kernel/IOUserClient.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzwb-native-sandbox-grant-set-properties.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzwb-native-sandbox-grant-set-properties.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "iokit/Kernel/IOUserClient.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzyc-owner-skip-launch-constraints.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzyc-owner-skip-launch-constraints.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "security/mac_process.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-4k-user-abi.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-4k-user-abi.patch",
+      "policy": "REQUIRED",
+      "status": "ALT_10063_OK",
+      "files": [
+        "bsd/kern/mach_loader.c",
+        "osfmk/arm/arm_init.c",
+        "osfmk/arm/commpage/commpage.c",
+        "osfmk/vm/vm_shared_region.c"
+      ],
+      "error": "error: patch failed: bsd/kern/mach_loader.c:800\nerror: bsd/kern/mach_loader.c: patch does not apply\nerror: patch failed: osfmk/vm/vm_shared_region.c:787\nerror: osfmk/vm/vm_shared_region.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/native-4k-user-abi.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-4k-signature-hash-cache.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-4k-signature-hash-cache.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/ubc_subr.c",
+        "bsd/sys/ubc_internal.h"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-4k-shared-region-slide.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-4k-shared-region-slide.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [],
+      "error": "error: patch failed: osfmk/vm/vm_shared_region_pager.c:1180\nerror: osfmk/vm/vm_shared_region_pager.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-text-fixup.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-text-fixup.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "bsd/kern/ubc_subr.c",
+        "osfmk/vm/vm_fault.c",
+        "osfmk/vm/vm_protos.h"
+      ],
+      "error": "error: patch failed: osfmk/vm/vm_fault.c:106\nerror: osfmk/vm/vm_fault.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/native-text-fixup.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "non-apple-iommu-bootstrap.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/non-apple-iommu-bootstrap.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/arm/pmap/pmap.c"
+      ],
+      "error": "error: patch failed: osfmk/arm/pmap/pmap.c:85\nerror: osfmk/arm/pmap/pmap.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/non-apple-iommu-bootstrap.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "offline-owner-systemos-mount.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/offline-owner-systemos-mount.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzy-native-gpu-addon-mount.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzy-native-gpu-addon-mount.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "bsd/kern/kern_exec.c",
+        "bsd/miscfs/bindfs/bind_vfsops.c",
+        "bsd/miscfs/bindfs/bind_vnops.c",
+        "bsd/miscfs/bindfs/bindfs.h"
+      ],
+      "error": "error: patch failed: bsd/miscfs/bindfs/bind_vfsops.c:78\nerror: bsd/miscfs/bindfs/bind_vfsops.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/zzy-native-gpu-addon-mount.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzy-staged-system-apps.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzy-staged-system-apps.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8438\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/zzy-staged-system-apps.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "zzyb-native-cryptex-os-view.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzyb-native-cryptex-os-view.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8409\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/zzyb-native-cryptex-os-view.patch"
+    },
+    {
+      "group": "core-arm64e",
+      "name": "arm64e-threaded-starts.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/arm64e-threaded-starts.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "makedefs/MakeInc.def"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-security-init.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-security-init.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "libkern/c++/OSKext.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "trustcache-runtime-layout.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/trustcache-runtime-layout.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/kern_trustcache.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "fileset-unmapped-call.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/fileset-unmapped-call.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/kern/debug.c"
+      ],
+      "error": "error: patch failed: osfmk/kern/debug.c:2577\nerror: osfmk/kern/debug.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-4k-block-split.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-4k-block-split.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm64/arm_vm_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-modload-lock-order.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-modload-lock-order.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "libkern/c++/OSKext.cpp",
+        "libkern/c++/OSMetaClass.cpp"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "core-arm64e",
+      "name": "native-union-readdir-eof.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/native-union-readdir-eof.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/vfs/vfs_syscalls.c"
+      ],
+      "error": "error: patch failed: bsd/vfs/vfs_syscalls.c:11262\nerror: bsd/vfs/vfs_syscalls.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "os",
+      "name": "zzz-boot-progress.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/zzz-boot-progress.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/bsd_init.c",
+        "bsd/kern/kern_exec.c",
+        "bsd/kern/kern_exit.c",
+        "osfmk/arm/arm_init.c",
+        "osfmk/arm64/sleh.c",
+        "osfmk/console/serial_console.c",
+        "osfmk/console/video_console.c",
+        "osfmk/kern/Makefile",
+        "osfmk/kern/boot_progress.h",
+        "osfmk/kern/startup.c",
+        "pexpert/arm/pe_kprintf.c"
+      ],
+      "error": "error: patch failed: bsd/kern/bsd_init.c:778\nerror: bsd/kern/bsd_init.c: patch does not apply\nerror: patch failed: osfmk/arm64/sleh.c:2079\nerror: osfmk/arm64/sleh.c: patch does not apply",
+      "alt_10063": "../nt01-unixnu/UniXNU/patches/xnu/zzz-boot-progress.patch"
+    },
+    {
+      "group": "os",
+      "name": "darwin26-syscalls.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/darwin26-syscalls.patch",
+      "policy": "DROP_NOT_NEEDED",
+      "status": "DROP_NOT_NEEDED",
+      "files": [
+        "bsd/kern/kern_aio.c",
+        "bsd/kern/kern_descrip.c",
+        "bsd/kern/sys_pipe.c",
+        "bsd/kern/syscalls.master",
+        "bsd/vfs/vfs_syscalls.c"
+      ]
+    },
+    {
+      "group": "os",
+      "name": "darwin26-kpi.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/darwin26-kpi.patch",
+      "policy": "DROP_NOT_NEEDED",
+      "status": "DROP_NOT_NEEDED",
+      "files": [
+        "bsd/kern/kern_codesigning.c",
+        "bsd/kern/kern_cs.c",
+        "bsd/kern/kern_proc.c",
+        "bsd/sys/code_signing.h",
+        "bsd/sys/codesign.h",
+        "bsd/sys/mount.h",
+        "bsd/sys/proc_private.h",
+        "bsd/sys/trust_caches.h",
+        "bsd/sys/ubc.h",
+        "bsd/vfs/kpi_vfs.c",
+        "bsd/vfs/vfs_cluster.c",
+        "config/Libkern.exports",
+        "config/Private.arm64.exports",
+        "config/Private.exports",
+        "libkern/amfi/amfi.c",
+        "libkern/conf/files",
+        "libkern/image4/image4_v2.c",
+        "security/mac_policy.h",
+        "security/mac_vfs.c",
+        "bsd/kern/kern_trustcache.c"
+      ]
+    },
+    {
+      "group": "os",
+      "name": "darwin26-shared-region.patch",
+      "path": "../nt01-unixnu/UniXNU/patches/xnu-12377/darwin26-shared-region.patch",
+      "policy": "DROP_NOT_NEEDED",
+      "status": "DROP_NOT_NEEDED",
+      "files": []
+    },
+    {
+      "group": "soc-sm8550",
+      "name": "sheng-platform-power.patch",
+      "path": "../nt01-unixnu/UniXNU/out/feeds/UniXNU-sm8550-common-d37b04b3/patches/xnu-12377/sheng-platform-power.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "soc-sm8550",
+      "name": "native-smp-secondary.patch",
+      "path": "../nt01-unixnu/UniXNU/out/feeds/UniXNU-sm8550-common-d37b04b3/patches/xnu-12377/native-smp-secondary.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/arm64/start.s"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzye-sheng-cpu-idle.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzye-sheng-cpu-idle.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/kern/processor.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzyf-sheng-amp.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzyf-sheng-amp.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/kern/sched_clutch.c",
+        "pexpert/pexpert/arm64/BCM2837.h"
+      ],
+      "error": "error: patch failed: osfmk/kern/sched_clutch.c:1401\nerror: osfmk/kern/sched_clutch.c: patch does not apply\nerror: pexpert/pexpert/arm64/BCM2837.h: No such file or directory",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzyd-sheng-audio-addon-mount.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzyd-sheng-audio-addon-mount.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8139\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "source-storage-runtime.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/source-storage-runtime.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzz-sheng-ipados27-bringup.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzz-sheng-ipados27-bringup.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/bsd_init.c",
+        "bsd/kern/kern_exec.c",
+        "bsd/kern/kern_exit.c",
+        "bsd/kern/kern_newsysctl.c",
+        "bsd/kern/lockdown_mode.c",
+        "bsd/miscfs/bindfs/bind_vfsops.c",
+        "bsd/vfs/kpi_vfs.c",
+        "bsd/vm/vm_unix.c",
+        "iokit/Kernel/IOUserClient.cpp",
+        "libkern/c++/OSArray.cpp",
+        "libkern/c++/OSData.cpp",
+        "libkern/c++/OSDictionary.cpp",
+        "libkern/c++/OSNumber.cpp",
+        "libkern/c++/OSString.cpp",
+        "libkern/c++/OSSymbol.cpp",
+        "osfmk/arm/arm_init.c",
+        "osfmk/arm/cpu_common.c",
+        "osfmk/arm/pmap/pmap.c",
+        "osfmk/arm/pmap/pmap.h",
+        "osfmk/arm/pmap/pmap_pt_geometry.h",
+        "osfmk/arm64/arm_vm_init.c",
+        "osfmk/arm64/cpu.c",
+        "osfmk/arm64/proc_reg.h",
+        "osfmk/arm64/sleh.c",
+        "osfmk/arm64/start.s",
+        "osfmk/device/iokit_rpc.c",
+        "osfmk/kern/exception.c",
+        "osfmk/kern/ipc_kobject.c",
+        "osfmk/kern/sched_clutch.c",
+        "osfmk/kern/stack.c",
+        "osfmk/mach/arm/vm_param.h",
+        "osfmk/vm/vm_dyld_pager.c",
+        "osfmk/vm/vm_shared_region_pager.c",
+        "pexpert/gen/bootargs.c",
+        "pexpert/pexpert/arm64/BCM2837.h"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8141\nerror: bsd/kern/kern_exec.c: patch does not apply\nerror: patch failed: bsd/vfs/kpi_vfs.c:105\nerror: bsd/vfs/kpi_vfs.c: patch does not apply\nerror: patch failed: osfmk/arm/arm_init.c:357\nerror: osfmk/arm/arm_init.c: patch does not apply\nerror: patch failed: osfmk/arm/pmap/pmap.c:6000\nerror: osfmk/arm/pmap/pmap.c: patch does not apply\nerror: patch failed: osfmk/arm64/proc_reg.h:1103\nerror: osfmk/arm64/proc_reg.h: patch does not apply\nerror: patch failed: osfmk/arm64/sleh.c:3013\nerror: osfmk/arm64/sleh.c: patch does not apply\nerror: patch failed: osf",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "vmwait-dyld-pager-source-release.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/vmwait-dyld-pager-source-release.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: osfmk/vm/vm_dyld_pager.c:1330\nerror: osfmk/vm/vm_dyld_pager.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzzzz-sheng-latency-trace.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzzzz-sheng-latency-trace.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzzzzzz-sheng-exit-latency.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzzzzzz-sheng-exit-latency.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzzzzzzz-sheng-unnest-trace.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzzzzzzz-sheng-unnest-trace.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [
+        "bsd/vm/vm_unix.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-wifi-launchd-cache.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-wifi-launchd-cache.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8675\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-bluetooth-runtime.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-bluetooth-runtime.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8711\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-wifi-association-event.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-wifi-association-event.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-main-thread-profile.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-main-thread-profile.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "osfmk/arm64/sleh.c",
+        "osfmk/ipc/mach_msg.c"
+      ],
+      "error": "error: patch failed: osfmk/ipc/mach_msg.c:392\nerror: osfmk/ipc/mach_msg.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-cache-input-diagnostic.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-cache-input-diagnostic.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/kern/exception.c"
+      ],
+      "error": "error: patch failed: osfmk/kern/exception.c:1064\nerror: osfmk/kern/exception.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-bluetooth-exit-diagnostic.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-bluetooth-exit-diagnostic.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exit.c",
+        "osfmk/kern/exception.c"
+      ],
+      "error": "error: patch failed: osfmk/kern/exception.c:1053\nerror: osfmk/kern/exception.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzzzzzzzz-sheng-sigp-reinit-assert.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzzzzzzzz-sheng-sigp-reinit-assert.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-appsync-runtime.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-appsync-runtime.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:8727\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-appsync-user-trust.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-appsync-user-trust.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT_FUZZ_C1_OK",
+      "files": [
+        "bsd/kern/appsync_trust.inc",
+        "bsd/kern/kern_exec.c",
+        "bsd/kern/kern_trustcache.c",
+        "bsd/kern/ubc_subr.c",
+        "bsd/sys/trust_caches.h"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:2102\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzzzzzzzzz-sheng-edge-matrix.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzzzzzzzzz-sheng-edge-matrix.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/kern/sched_clutch.c"
+      ],
+      "error": "error: patch failed: osfmk/kern/sched_clutch.c:1401\nerror: osfmk/kern/sched_clutch.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "zzzzzz-sheng-bsd-checkpoints.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/zzzzzz-sheng-bsd-checkpoints.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "error: patch failed: bsd/kern/bsd_init.c:586\nerror: bsd/kern/bsd_init.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-bootstrap-checkpoints.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-bootstrap-checkpoints.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/kern/startup.c",
+        "bsd/kern/bsd_init.c"
+      ],
+      "error": "error: patch failed: osfmk/kern/startup.c:1\nerror: osfmk/kern/startup.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-headless-startup-checkpoints.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-headless-startup-checkpoints.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/kern/boot_progress.h",
+        "bsd/kern/kern_exec.c"
+      ],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: bsd/kern/kern_exec.c:10094\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-startup-failure-log.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-startup-failure-log.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exec.c",
+        "osfmk/kern/debug.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exec.c:9349\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-process-exit-log.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-process-exit-log.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "bsd/kern/kern_exit.c"
+      ],
+      "error": "error: patch failed: bsd/kern/kern_exit.c:2081\nerror: bsd/kern/kern_exit.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "sheng-platform-sleep.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/sheng-platform-sleep.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [
+        "osfmk/arm64/cpu.c",
+        "osfmk/arm/cpu_common.c",
+        "iokit/Kernel/IOPMrootDomain.cpp"
+      ],
+      "error": "error: patch failed: osfmk/arm/cpu_common.c:416\nerror: osfmk/arm/cpu_common.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-a3-bootstrap-checkpoints.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-a3-bootstrap-checkpoints.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:522\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: bsd/kern/bsd_init.c:571\nerror: bsd/kern/bsd_init.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-recount-cpu-kind-capacity.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-recount-cpu-kind-capacity.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: osfmk/kern/recount.c:160\nerror: osfmk/kern/recount.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-vfs-observe.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-vfs-observe.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: bsd/kern/bsd_init.c:1056\nerror: bsd/kern/bsd_init.c: patch does not apply\nerror: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:546\nerror: osfmk/kern/startup.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-early-bsd.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-early-bsd.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: osfmk/kern/startup.c:1\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: bsd/kern/bsd_init.c:1\nerror: bsd/kern/bsd_init.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-early-bsd-headers.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-early-bsd-headers.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: osfmk/kern/Makefile:139\nerror: osfmk/kern/Makefile: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-sdt-capability.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-sdt-capability.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: osfmk/arm64/machine_routines.c:3372\nerror: osfmk/arm64/machine_routines.c: patch does not apply\nerror: patch failed: osfmk/kern/startup.c:529\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: osfmk/kern/debug.c:1252\nerror: osfmk/kern/debug.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-selected-root-identity.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-selected-root-identity.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: iokit/bsddev/IOKitBSDInit.cpp:56\nerror: iokit/bsddev/IOKitBSDInit.cpp: patch does not apply\nerror: patch failed: bsd/kern/bsd_init.c:1161\nerror: bsd/kern/bsd_init.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-pid1-observer.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-pid1-observer.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:529\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: bsd/kern/bsd_init.c:1370\nerror: bsd/kern/bsd_init.c: patch does not apply\nerror: patch failed: bsd/kern/kern_exec.c:6263\nerror: bsd/kern/kern_exec.c: patch does not apply\nerror: patch failed: osfmk/arm64/sleh.c:809\nerror: osfmk/arm64/sleh.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-exec-steps.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-exec-steps.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:539\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: bsd/kern/kern_exec.c:6232\nerror: bsd/kern/kern_exec.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-sde-personality.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-sde-personality.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-pid1-attribution.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-pid1-attribution.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:539\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: bsd/vfs/vfs_lookup.c:591\nerror: bsd/vfs/vfs_lookup.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-pid1-first-rpc.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-pid1-first-rpc.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:616\nerror: osfmk/kern/startup.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "nt01-correlate-display-startup.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-correlate-display-startup.patch",
+      "policy": "REQUIRED",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: osfmk/kern/boot_progress.h: No such file or directory\nerror: patch failed: osfmk/kern/startup.c:572\nerror: osfmk/kern/startup.c: patch does not apply\nerror: patch failed: bsd/kern/kern_newsysctl.c:76\nerror: bsd/kern/kern_newsysctl.c: patch does not apply\nerror: patch failed: iokit/Kernel/IOService.cpp:5118\nerror: iokit/Kernel/IOService.cpp: patch does not apply\nerror: patch failed: osfmk/kern/sched_prim.c:103\nerror: osfmk/kern/sched_prim.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01",
+      "name": "macos-verbose-text-console.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/macos-verbose-text-console.patch",
+      "policy": "REQUIRED",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-boot-perf/cshash-native4k-lazy.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-boot-perf/cshash-native4k-lazy.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: bsd/kern/ubc_subr.c:109\nerror: bsd/kern/ubc_subr.c: patch does not apply\nerror: patch failed: bsd/sys/ubc_internal.h:171\nerror: bsd/sys/ubc_internal.h: patch does not apply\nerror: patch failed: osfmk/vm/vm_fault.c:104\nerror: osfmk/vm/vm_fault.c: patch does not apply\nerror: patch failed: osfmk/vm/vm_protos.h:286\nerror: osfmk/vm/vm_protos.h: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-boot-perf/cshash-native4k-parallel.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-boot-perf/cshash-native4k-parallel.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-boot-perf/cshash-native4k-stats.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-boot-perf/cshash-native4k-stats.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [
+        "bsd/kern/ubc_subr.c",
+        "bsd/sys/ubc_internal.h"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-boot-perf/kperf-static-if-builtin-args.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-boot-perf/kperf-static-if-builtin-args.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [
+        "osfmk/kern/static_if_common.c"
+      ],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-boot-perf/memwired-cs-lazy-page-chunks.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-boot-perf/memwired-cs-lazy-page-chunks.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: bsd/kern/ubc_subr.c:6283\nerror: bsd/kern/ubc_subr.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-boot-perf/nt01-jetsam-floor.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-boot-perf/nt01-jetsam-floor.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-bootargs/arm_init.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-bootargs/arm_init.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: osfmk/arm/arm_init.c:305\nerror: osfmk/arm/arm_init.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-bootargs/kern_sysctl.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-bootargs/kern_sysctl.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-bootargs/pe_bootargs.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-bootargs/pe_bootargs.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-perf/bindfs-persistent-volume.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-perf/bindfs-persistent-volume.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: patch failed: bsd/miscfs/bindfs/bind_vfsops.c:75\nerror: bsd/miscfs/bindfs/bind_vfsops.c: patch does not apply",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-perf/posix-sem-lsd-warm-boot.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-perf/posix-sem-lsd-warm-boot.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CLEAN",
+      "files": [],
+      "error": "",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-wifi/IOUserClient.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-wifi/IOUserClient.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: IOUserClient.cpp: No such file or directory",
+      "alt_10063": null
+    },
+    {
+      "group": "board-nt01-sub",
+      "name": "nt01-wifi/kern_exec.patch",
+      "path": "../nt01-kit/src/kernel/patches/xnu-12377/nt01-wifi/kern_exec.patch",
+      "policy": "OPTIONAL_SUB",
+      "status": "CONFLICT",
+      "files": [],
+      "error": "error: kern_exec.c: No such file or directory",
+      "alt_10063": null
+    }
+  ]
+}

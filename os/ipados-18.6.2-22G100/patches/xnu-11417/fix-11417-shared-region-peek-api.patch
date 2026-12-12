@@ -1,0 +1,20 @@
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+index 7c32fa1..fab16bc 100644
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -499,14 +499,13 @@ shared_region_pager_peek(
+ 	vm_fault_return_t vmfr;
+ 
+ retry:
+-	vm_page_grab_prime();
+ 	vm_object_lock(object);
+ 	vm_object_paging_begin(object);
+ 	error_code = 0;
+ 	prot = VM_PROT_READ;
+ 	page = VM_PAGE_NULL;
+ 	vmfr = vm_fault_page(object, backing_offset, VM_PROT_READ, FALSE, FALSE, &prot, &page, &top_page, NULL,
+-	    &error_code, FALSE, fault_info, NULL);
++	    &error_code, FALSE, fault_info);
+ 	switch (vmfr) {
+ 	case VM_FAULT_SUCCESS:
+ 		break;

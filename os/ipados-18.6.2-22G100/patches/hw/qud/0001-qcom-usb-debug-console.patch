@@ -1,0 +1,237 @@
+# ============================================================================
+# 0001-qcom-usb-debug-console.patch  (REBASE: 语义重写 2 处 + 行号平移)
+# ============================================================================
+# 文件 1: pexpert/arm/pe_kprintf.c
+#   [重写点 A] include 块：12377 顶部是 `#include <kern/boot_progress.h>`(行1)，
+#             原 include 序列后（行15 libkern/section_keywords.h 之后）加 QUD include。
+#   [重写点 B] PE_init_kprintf_config 的 `#if DEBUG/#elif DEVELOPMENT/#endif`(49-56)，
+#             在 `#endif`(56) 与 `}`(57) 之间插 qcom_usb_debug_kprintf_requested 块。
+#   其余 hunk（PE_init_kprintf 的 usb_init 调用、_doprnt_log 的 QCOM_USB_DEBUG_KPRINTF_PUTC、
+#   kprintf 的 qcom_early_kprintf 早发）为行号平移。
+
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -12,9 +12,14 @@
+ #include <kern/simple_lock.h>
+ #include <os/log_private.h>
+ #include <libkern/section_keywords.h>
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#include <QcomEarlyLog.h>
++#endif
++
+ 
+ /* Globals */
+@@ -25,6 +30,42 @@
+ SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
+ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ 
++#if XNU_QCOM_USB_DEBUG
++static bool qcom_usb_debug_kprintf_requested;
++static bool qcom_early_kprintf = true;
++/* Must remain in initialized data: assembly writes before BSS clearing. */
++uint64_t qcom_early_entry_ticks = UINT64_MAX;
++void
++qcom_early_log_stage(const char *stage)
++{
++	static bool entry_reported;
++	uint64_t now, frequency;
++	__asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(now) :: "memory");
++	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
++	if (!entry_reported) {
++		entry_reported = true;
++		qcom_early_emit("start_first_cpu", qcom_early_entry_ticks,
++		    qcom_early_entry_ticks, frequency, qcom_usb_debug_enqueue_putc);
++	}
++	qcom_early_emit(stage, now, qcom_early_entry_ticks, frequency,
++	    qcom_usb_debug_enqueue_putc);
++}
++static void
++qcom_usb_tee(char c)
++{
++	if (PE_kputc == console_write_unbuffered) {
++		PE_kputc(c);
++		return;
++	}
++	qcom_usb_debug_putc(c);
++	if (PE_kputc && PE_kputc != qcom_usb_debug_putc) PE_kputc(c);
++}
++#define QCOM_USB_DEBUG_KPRINTF_PUTC qcom_usb_tee
++#else
++#define QCOM_USB_DEBUG_KPRINTF_PUTC PE_kputc
++#endif
++
+ static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
+@@ -53,7 +95,12 @@
+ 	if (PE_parse_boot_argn("-enable_kprintf_spam", &enable_kprintf_spam, sizeof(enable_kprintf_spam))) {
+ 		disable_kprintf_output = false;
+ 	}
++#if XNU_QCOM_USB_DEBUG
++	/* Defer requested verbose output until the early sink is installed. */
++	qcom_usb_debug_kprintf_requested = !disable_kprintf_output;
++	disable_kprintf_output = true;
++#endif
+ #endif
+ }
+@@ -65,10 +113,15 @@
+ 	if (boot_progress_active()) { PE_kputc = boot_progress_putc; return; }
+ 	if (serial_init()) {
+ 		PE_kputc = serial_putc_crlf;
+ 	} else {
+ 		PE_kputc = console_write_unbuffered;
+ 	}
++#if XNU_QCOM_USB_DEBUG
++	qcom_early_log_stage("usb_init_begin");
++	if (qcom_usb_debug_init()) PE_kputc = qcom_usb_debug_putc;
++	qcom_early_log_stage("usb_init_end");
++	qcom_early_kprintf = false;
++	disable_kprintf_output = !qcom_usb_debug_kprintf_requested;
++#endif
+ }
+@@ -83,7 +136,7 @@
+ 
+ 	va_start(listp, format);
+-	_doprnt_log(format, &listp, PE_kputc, 16);
++	_doprnt_log(format, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 	va_end(listp);
+ }
+@@ -106,6 +159,15 @@
+ 	boolean_t       state;
+ 	void           *caller = __builtin_return_address(0);
++#if XNU_QCOM_USB_DEBUG
++	if (qcom_early_kprintf) {
++		va_start(listp, fmt);
++		_doprnt_log(fmt, &listp, qcom_usb_debug_enqueue_putc, 16);
++		va_end(listp);
++	}
++#endif
++
+ 
+ 	if (!disable_serial_output && !disable_kprintf_output) {
+@@ -129,7 +188,7 @@
+ 
+-		_doprnt_log(fmt, &listp, PE_kputc, 16);
++		_doprnt_log(fmt, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 
+ 		simple_unlock(&kprintf_lock);
+
+# 文件 2: osfmk/kern/debug.c  (行号平移，panic 钩子)
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1061,6 +1061,10 @@
+ }
+ #endif /* defined (__x86_64__) */
+ 
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
++
+ #pragma clang diagnostic push
+@@ -1068,6 +1072,10 @@
+ {
+ #pragma clang diagnostic pop
++
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_panic_prepare();
++#endif
+ 
+@@ -1150,6 +1158,9 @@
+ void
+ panic_spin_forever(void)
+ {
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_panic_drain();
++#endif
+ 	for (;;) {
+
+# 文件 3: osfmk/kern/printf.c  (行号平移，consdebug_putc tee)
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -908,9 +908,22 @@
+ 	return vprintf_internal(fmt, ap, __builtin_return_address(0));
+ }
+ 
++#if XNU_QCOM_USB_DEBUG
++#include <QcomXnuUsbDebug.h>
++#endif
++
+ void
+ consdebug_putc(char c)
+ {
++#if XNU_QCOM_USB_DEBUG
++	const bool usb_via_pe_console = !console_is_serial() && !disable_serial_output &&
++	    PE_kputc == console_write_unbuffered;
++	if (disableConsoleOutput && !usb_via_pe_console) qcom_usb_debug_putc(c);
++	if (!usb_via_pe_console)
++#endif
+ 	if (!disableConsoleOutput) {
+@@ -918,6 +931,9 @@
+ 	debug_putc(c);
+ 
+ 	if (!console_is_serial() && !disable_serial_output) {
++#if XNU_QCOM_USB_DEBUG
++		if (PE_kputc && PE_kputc != qcom_usb_debug_putc)
++#endif
+ 		PE_kputc(c);
+ 	}
+@@ -925,6 +941,15 @@
+ void
+ consdebug_putc_unbuffered(char c)
+ {
++#if XNU_QCOM_USB_DEBUG
++	const bool usb_via_pe_console = !console_is_serial() && !disable_serial_output &&
++	    PE_kputc == console_write_unbuffered;
++	if (disableConsoleOutput && !usb_via_pe_console) qcom_usb_debug_putc(c);
++	if (!usb_via_pe_console)
++#endif
+ 	if (!disableConsoleOutput) {
+@@ -932,6 +957,9 @@
+ 	debug_putc(c);
+ 
+ 	if (!console_is_serial() && !disable_serial_output) {
++#if XNU_QCOM_USB_DEBUG
++		if (PE_kputc && PE_kputc != qcom_usb_debug_putc)
++#endif
+ 		PE_kputc(c);
+ 	}
+
+# 文件 4: osfmk/console/serial_console.c  (语义重写：disableConsoleOutput 早退)
+#   12377 的 console_write/console_write_unbuffered 开头有 `if (disableConsoleOutput) return;`，
+#   USB tee 必须放在这个早退【之前】(lead 判定)，否则 console 被关时 USB 收不到。
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -533,6 +533,19 @@
+ console_write(char *str, int size)
+ {
++#if XNU_QCOM_USB_DEBUG
++	for (int offset = 0; offset < size;) {
++		int bytes = size - offset;
++		if (bytes > 16384) bytes = 16384;
++		(void)qcom_usb_debug_write(str + offset, (size_t)bytes);
++		offset += bytes;
++	}
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+@@ -618,6 +631,10 @@
+ void
+ console_write_unbuffered(char c)
+ {
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_putc(c);
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+
+# 文件 5: osfmk/console/serial_general.c  (行号平移)
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -169,7 +169,11 @@
+-		if (serialmode & SERIALMODE_SYNCDRAIN) {
++#if !XNU_QCOM_USB_DEBUG
++		if (serialmode & SERIALMODE_SYNCDRAIN)
++#endif
++		{
+ 			info->str[info->pos] = '\0';

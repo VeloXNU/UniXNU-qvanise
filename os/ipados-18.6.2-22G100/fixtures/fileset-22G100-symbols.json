@@ -1,0 +1,1727 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "d17ee95c8785810f0cb1515f194d5480ce9d9d3f73ec4597fecdc66500b988c6",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffe00089adff8",
+      "original_size": 404,
+      "original_sha256": "9589abcfe01fa572b5a66f8feaf6cd767dcdf6e0ab2ce5a5a5459ebcc92f1a72",
+      "native_symbol": "_kprintf",
+      "evidence": "Disasm: checks kprintf flags, acquires kprintf_lock, calls __doprnt (0x8253978) with putc callback and _os_log_with_args; matches xnu-11417 RELEASE _kprintf prologue and called by corecrypto_kext_start with 'corecrypto_kext_start (tracing disabled)\\n'."
+    },
+    {
+      "original": "0xfffffe00089aba90",
+      "original_size": 40,
+      "original_sha256": "03682db9feb659a31f026b00634724baf536d17963ddd5470bb0a2ffe8ddd9bf",
+      "native_symbol": "_PE_parse_boot_argn",
+      "evidence": "Disasm: shifts arg0..2 to x1..x3, loads PE_state.bootArgs+0x6c (CommandLine) into x0, sets allow_prefix=0 and branches to _PE_parse_boot_argn_internal (0x89abab8)."
+    },
+    {
+      "original": "0xfffffe0008249060",
+      "original_size": 108,
+      "original_sha256": "202c373d406ee5e18c9abd6a067ce3226f900625a30f4aa296645652a0cbcc54",
+      "native_symbol": "_lck_mtx_alloc_init",
+      "evidence": "Disasm: allocates mutex object (bl 0x8244800), writes 0x22000000 header and group pointer, then calls lck_mtx_init; matches xnu-11417 RELEASE _lck_mtx_alloc_init."
+    },
+    {
+      "original": "0xfffffe0008249e50",
+      "original_size": 36,
+      "original_sha256": "8d5b7f9bcae3f7bc4acc9544c3dc090b87c3c485395aa4f586f3f5754be8e292",
+      "native_symbol": "_lck_mtx_try_lock",
+      "evidence": "Disasm: loads tpidr_el1+0x4b0 (ctid), performs casa w8, w9, [x0+8] against 0, returns cset w0, eq; matches xnu-11417 RELEASE _lck_mtx_try_lock."
+    },
+    {
+      "original": "0xfffffe000836c0ec",
+      "original_size": 168,
+      "original_sha256": "2b0c13e5e68e91e3b76cb90c288bf2dbdf9c554d2967b10887457fa8c4071a8f",
+      "native_symbol": "_read_random",
+      "evidence": "Disasm: calls virtual entropy method on PRNG global in 256-byte chunks; matches xnu-11417 RELEASE _read_random."
+    },
+    {
+      "original": "0xfffffe0008380138",
+      "original_size": 56,
+      "original_sha256": "62bb6de73caa35cbec5ddfa45196a1b17fa2e868adbc091e98b439376bbd9f97",
+      "native_symbol": "_pmap_claim_reserved_ppl_page",
+      "evidence": "Disasm + strings: panics with pmap_claim_reserved_ppl_page / pmap.c 'function not supported in this environment'."
+    },
+    {
+      "original": "0xfffffe0008380170",
+      "original_size": 56,
+      "original_sha256": "510c521ed3f1fc28e7b49c068036abdfd3bafc4e76e0310556b3445a2135c664",
+      "native_symbol": "_pmap_free_reserved_ppl_page",
+      "evidence": "Disasm + strings: panics with pmap_free_reserved_ppl_page / pmap.c 'function not supported in this environment'."
+    },
+    {
+      "original": "0xfffffe00083970ec",
+      "original_size": 48,
+      "original_sha256": "f5d74b818df88003f304acf0429c53a18c59526fbc51c6fbf8a89ae9de94d043",
+      "native_symbol": "_ml_get_timebase",
+      "evidence": "Disasm: reads tpidr_el1+0x1a8->+0x58 timebase offset around cntvct/s3_4_c15_c10_6 retry loop and returns cnt + offset; matches xnu-11417 RELEASE _ml_get_timebase."
+    },
+    {
+      "original": "0xfffffe0008890b74",
+      "original_size": 76,
+      "original_sha256": "9117597db7d7ebac8bd9a5000cf51739856b7adc7b9f3ab2d3a57b3964dcda2d",
+      "native_symbol": "_IOMallocData",
+      "evidence": "Disasm + adjacency: passes KHEAP_DATA_BUFFERS (0x7caf830) and flags 0x31000 to kalloc_ext (0x8243e14), updates IOMalloc counter, immediately precedes _IOMallocZeroData (0x8890bc0), _IOFreeData (0x8890c0c), _IOMallocTypeVarImpl (0x8890c5c)."
+    },
+    {
+      "original": "0xfffffe0008890bc0",
+      "original_size": 76,
+      "original_sha256": "163fa0db5f4dc0910854500fa98557b0fa93bd4dfe17828de0956cb528e7a786",
+      "native_symbol": "_IOMallocZeroData",
+      "evidence": "Disasm + adjacency: passes KHEAP_DATA_BUFFERS (0x7caf830) between _IOMallocData and _IOFreeData."
+    },
+    {
+      "original": "0xfffffe0008890c0c",
+      "original_size": 80,
+      "original_sha256": "69d2584aad78fc56a967ffc45fb3414dd9da41ebed36ebdfd751547de7d8601a",
+      "native_symbol": "_IOFreeData",
+      "evidence": "Disasm + adjacency: cbz x0 guard then passes KHEAP_DATA_BUFFERS (0x7caf830) to kfree_ext (0x82443bc) and decrements IOMalloc counter; precedes _IOMallocTypeVarImpl."
+    },
+    {
+      "original": "0xfffffe000836bec4",
+      "original_size": 552,
+      "original_sha256": "024398ce14f22161ac13c70e2d72032793dad79ea0da3a2b1d369a386ff3c36d",
+      "native_symbol": "_register_and_init_prng",
+      "evidence": "Disasm: copies 6 auth PRNG handler pointers, reads timebase, calls PRNG generate/bootstrap; matches xnu-11417 RELEASE/DEVELOPMENT _register_and_init_prng; trapped inside corecrypto_kext_start at 0xacd1f10."
+    },
+    {
+      "original": "0xfffffe0008890e90",
+      "original_size": 280,
+      "original_sha256": "9d40c3c631190d78e784d7c7540ab7227473694e82e456a6d0b8921a731e9965",
+      "native_symbol": "_IOLog",
+      "evidence": "Disasm: sub sp,#0x170 varargs prologue matching xnu-11417 RELEASE _IOLog; calls __doprnt (0x8253978) and _os_log_with_args (0x886f380)."
+    },
+    {
+      "original": "0xfffffe0008244898",
+      "original_size": 24,
+      "original_sha256": "369ad9e2cf9d8f7ff9546092503aef913bb2d1ccabe45110ff1e4b110a4dcfb4",
+      "native_symbol": "_kfree_data_external",
+      "evidence": "Disasm: cbz/arg reorder setting KHEAP_DATA_BUFFERS (0x7caf830) and branching to _kfree_ext (0x82443bc); matches xnu-11417 RELEASE _kfree_data_external."
+    },
+    {
+      "original": "0xfffffe0008244848",
+      "original_size": 68,
+      "original_sha256": "46296282ca5b35e5be025962a98e7139bda7bdf59aa9481fb6a296c22d052a60",
+      "native_symbol": "_kfree_type_impl",
+      "evidence": "Disasm: 68B function calling kfree_type_impl_internal and kfree_ext; matches RELEASE _kfree_type_impl / _kfree_type_impl_external (and frees _IOFreeTypeImpl thunk at 0x8890854)."
+    },
+    {
+      "original": "0xfffffe0008890854",
+      "original_size": 8,
+      "original_sha256": "08fb4f0a0a8631a3f5fedb661f93dfce3289da090a6c055f15dc8c1739a86069",
+      "native_symbol": "_IOFreeTypeImpl",
+      "evidence": "Disasm: 8B tail-branch thunk b 0x8244848 (_kfree_type_impl), matching xnu-11417 RELEASE _IOFreeTypeImpl."
+    },
+    {
+      "original": "0xfffffe0008890674",
+      "original_size": 28,
+      "original_sha256": "d3b1e6edf9f80f0a152e34ba4f112b4076e237017f7feac8811f39f970f0d6d2",
+      "native_symbol": "_IOMallocTypeImpl",
+      "evidence": "Disasm: tests kt_flags bit 0x10 at +0x28, selects Z_ZERO flags 4 or 0x8004, branches to kalloc_type_impl_external (0x8244300); matches 24A446 fixture & RELEASE _IOMallocTypeImpl."
+    },
+    {
+      "original": "0xfffffe0008821190",
+      "original_size": 32,
+      "original_sha256": "e70e74087d15950f6d653a8c12e0f94d6e1f52df3029a5c79731e3d28426d67d",
+      "native_symbol": "__ZNK11OSMetaClass19instanceConstructedEv",
+      "evidence": "Disasm: ldadd atomic increment at +0x24 and superClassLink walk at +0x10; matches 24A446 fixture & RELEASE __ZNK11OSMetaClass19instanceConstructedEv."
+    },
+    {
+      "original": "0xfffffe0008823588",
+      "original_size": 100,
+      "original_sha256": "a2d18b6a294eef420aa66cfe590fcf788633e52f115f770384a7f42dadcd6aef",
+      "native_symbol": "_OSObject_typed_operator_new",
+      "evidence": "Disasm: checks ktv->kt_size (+0x2c) and selects kalloc_type_impl_external vs kalloc_ext; matches 24A446 fixture & RELEASE _OSObject_typed_operator_new."
+    },
+    {
+      "original": "0xfffffe00088235ec",
+      "original_size": 100,
+      "original_sha256": "80a808cfbdc52e67fc8ba8af6cab18a0b0a534af2385c47861a65eaa120ce255",
+      "native_symbol": "_OSObject_typed_operator_delete",
+      "evidence": "Disasm: null-checks x1 and checks ktv->kt_size (+0x2c) before kfree_ext / kfree_type_impl; matches 24A446 fixture & RELEASE _OSObject_typed_operator_delete."
+    },
+    {
+      "original": "0xfffffe00089ab194",
+      "original_size": 536,
+      "original_sha256": "a0257bc9e37eeb6383a164e8ce8920a403755a92f7d9e803d749b944e59117c6",
+      "native_symbol": "_SecureDTLookupEntry",
+      "evidence": "Disasm + strings: 536B DeviceTree search referencing 'name' and 'device_tree.c'; matches xnu-11417 RELEASE _SecureDTLookupEntry."
+    },
+    {
+      "original": "0xfffffe000838ac74",
+      "original_size": 60,
+      "original_sha256": "c829d626560d6973fb2751724faf40ba8a99a5d21d0b8f1ca8fc099b71510bbf",
+      "native_symbol": "_lck_spin_lock",
+      "evidence": "Disasm: 1-arg _lck_spin_lock / _IOSimpleLockLock (between _lck_spin_assert and _lck_spin_lock_grp in mach.release); binding to 2-arg dev _hw_lock_lock passes garbage x1 as lck_grp_t *."
+    },
+    {
+      "original": "0xfffffe000824d4f0",
+      "original_size": 68,
+      "original_sha256": "db80ef39330db4a1329cf4df9ee38e9ec1d046b3bc6a502842fde355f4c9d497",
+      "native_symbol": "_hw_lock_unlock",
+      "evidence": "Disasm: hw_lock_unlock target called directly and via IOSimpleLockUnlock thunk (0x838acfc)."
+    },
+    {
+      "original": "0xfffffe0008721588",
+      "original_size": 240,
+      "original_sha256": "74b7e07658337a885298d1133f0a29c41f8dd28c6470975c3d0f653f39cf0e3b",
+      "native_symbol": "_code_signing_configuration",
+      "evidence": "Disasm + adjacency: between _code_signing_deallocate (0x8721480) and _disable_code_signing_feature (0x8721678); trapped inside AppleImage4 at 0x93b0250."
+    },
+    {
+      "original": "0xfffffe0008244300",
+      "original_size": 160,
+      "original_sha256": "ef639e30d39996d87c756f7fd0a32952450c622d4b4ad5f4ec3906938c94de85",
+      "native_symbol": "_kalloc_type_impl_external",
+      "evidence": "Disasm: calls kalloc_type_impl_internal (0x8244350) and _kalloc_ext (0x8243e14); matches RELEASE/DEV _kalloc_type_impl_external."
+    },
+    {
+      "original": "0xfffffe0008890fa8",
+      "original_size": 268,
+      "original_sha256": "5eb331c94f7aabd2f9b87d7d30fa7d723e034bfa470f8714c24ed174992da8b3",
+      "native_symbol": "_IOLogv",
+      "evidence": "Disasm: 268B varargs logging routine right after _IOLog (0x8890e90), calling __doprnt (0x8253978) and _os_log_with_args (0x886f380)."
+    },
+    {
+      "original": "0xfffffe0008297bec",
+      "original_size": 92,
+      "original_sha256": "eadab28a33a57378db229cea55f8dd018685a4395a42ef3bea78dc8daa74d1bd",
+      "native_symbol": "_thread_call_enter1_delayed",
+      "evidence": "Disasm + strings: 92B function referencing 'thread_call.c' and 'thread_call_enter1_delayed', calling _thread_call_enter_delayed_internal (0x8296a10)."
+    },
+    {
+      "original": "0xfffffe000838aab0",
+      "original_size": 84,
+      "original_sha256": "03358e38aa3f6dc3d2870692e8862d489825975e63f8312e4e571276e2ba3405",
+      "native_symbol": "_lck_spin_init",
+      "evidence": "Disasm: 84B init writing 0x11 sentinel at +8 and calling _os_ref_panic_retain (0x89e6c64); matches RELEASE _lck_spin_init."
+    },
+    {
+      "original": "0xfffffe0008722610",
+      "original_size": 16,
+      "original_sha256": "a4972e00f668b12f5213bcb248ddd77c0c03f505d5b7e6fe6de387383911b4c4",
+      "native_symbol": "_kernel_image4_storage_data",
+      "evidence": "Ordered table immediately preceding _kernel_image4_monitor_trap (0x8722870); calls 'unsupported AppleImage4 interface' in 22G100 TXM."
+    },
+    {
+      "original": "0xfffffe0008722620",
+      "original_size": 84,
+      "original_sha256": "7822eb8c53f9502d8a8de3746a4e630c2689c78f8c7668523a8d11059fccf414",
+      "native_symbol": "_kernel_image4_set_nonce",
+      "evidence": "2nd entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe0008722674",
+      "original_size": 80,
+      "original_sha256": "a6de48710a122a28ca8e35cac065f524712c33ef7145229f45b10af453d0812d",
+      "native_symbol": "_kernel_image4_roll_nonce",
+      "evidence": "3rd entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe00087226c4",
+      "original_size": 156,
+      "original_sha256": "b9a74e53ac899328b966a82c1f22c387af036e180e90a28afdb57e6edee602b9",
+      "native_symbol": "_kernel_image4_copy_nonce",
+      "evidence": "4th entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe0008722760",
+      "original_size": 12,
+      "original_sha256": "f45f920be72cb4df92af2b5d7b0f6295240ef73d57a7447859cc0c38ed4522ac",
+      "native_symbol": "_kernel_image4_execute_object",
+      "evidence": "5th entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe000872276c",
+      "original_size": 12,
+      "original_sha256": "f45f920be72cb4df92af2b5d7b0f6295240ef73d57a7447859cc0c38ed4522ac",
+      "native_symbol": "_kernel_image4_copy_object",
+      "evidence": "6th entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe0008722778",
+      "original_size": 80,
+      "original_sha256": "5216d7f29f1233cb8aa615a7edef08188b0783c95fd6a0c1534699cef41e98c4",
+      "native_symbol": "_kernel_image4_get_monitor_exports",
+      "evidence": "7th entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe00087227c8",
+      "original_size": 84,
+      "original_sha256": "e79dc4e3077b2544cd109e9564ba5ea5e26ae69b2fd2d51686f728812213ef03",
+      "native_symbol": "_kernel_image4_set_release_type",
+      "evidence": "8th entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe000872281c",
+      "original_size": 84,
+      "original_sha256": "dc36f0238c3af52102be4b2bdb3a7412dad05e9bed4f52018f5ec4c38913dc9e",
+      "native_symbol": "_kernel_image4_set_bnch_shadow",
+      "evidence": "9th entry of _kernel_image4_* table preceding _kernel_image4_monitor_trap (0x8722870)."
+    },
+    {
+      "original": "0xfffffe00088bdbc0",
+      "original_size": 44,
+      "original_sha256": "0c58f195d52435480b952f054b6dc2b6879d0c3d7b988136424a22aa9fc9b455",
+      "native_symbol": "__ZN9IOServiceC2EPK11OSMetaClass",
+      "evidence": "Disasm: sets refcount=1 at +8 and signs __ZTV9IOService+0x10 (0x7cada10+0x10) into [x0] with OSObject ctor inlined."
+    },
+    {
+      "original": "0xfffffe00088bdc18",
+      "original_size": 16,
+      "original_sha256": "36c614153927e889ba546ff5d63d9e12d41556108c9ba5f965a537c849f64fef",
+      "native_symbol": "__ZN9IOServiceD2Ev",
+      "evidence": "Disasm: immediately follows IOService::C2; sets vtable=-1 with OSObject::D2 inlined."
+    },
+    {
+      "original": "0xfffffe000893b0b0",
+      "original_size": 44,
+      "original_sha256": "9131f64095c85faaa7ace34d28eec9a304beb96e90716d9505fc42d35f12e22a",
+      "native_symbol": "__ZN12IOUserClientC2EPK11OSMetaClass",
+      "evidence": "Disasm: sets refcount=1 at +8 and signs __ZTV12IOUserClient+0x10 (0x7c7eee0+0x10) into [x0] with OSObject ctor inlined."
+    },
+    {
+      "original": "0xfffffe000893b108",
+      "original_size": 16,
+      "original_sha256": "36c614153927e889ba546ff5d63d9e12d41556108c9ba5f965a537c849f64fef",
+      "native_symbol": "__ZN12IOUserClientD2Ev",
+      "evidence": "Disasm: immediately follows IOUserClient::C2; sets vtable=-1 with OSObject::D2 inlined."
+    },
+    {
+      "original": "0xfffffe00088c3dd4",
+      "original_size": 12,
+      "original_sha256": "6d72f1d5df32c73a0eecd3c010c2a35a87321f2c41a06ce3d37296cb1682d9b6",
+      "native_symbol": "__ZN9IOService22waitForMatchingServiceEP12OSDictionaryy",
+      "evidence": "Disasm: 12B bti c; mov x2, #0; b 0x88b468c (waitForMatchingServiceWithToken), matching RELEASE __ZN9IOService22waitForMatchingServiceEP12OSDictionaryy."
+    },
+    {
+      "original": "0xfffffe00083580a4",
+      "original_size": 44,
+      "original_sha256": "bf8a5f52011522218d0b9b6ec6efe3677f247dc75549fb35a04895ac37720421",
+      "native_symbol": "_strprefix",
+      "evidence": "Disasm: byte-by-byte prefix check matching RELEASE/DEV _strprefix; trapped AppleImage4 at 0x93b0488."
+    },
+    {
+      "original": "0xfffffe000840a31c",
+      "original_size": 44,
+      "original_sha256": "3de2a270f449471fb5c30ee95f7701fdcd445ba56ed58feb16596aeb90139c75",
+      "native_symbol": "_vnode_mount",
+      "evidence": "Disasm + adjacency: loads vnode.v_mount (+0xd8) and autda with diversity 0xd6ef, immediately after _vnode_vid; matches 24A446 fixture."
+    },
+    {
+      "original": "0xfffffe000824a8ec",
+      "original_size": 128,
+      "original_sha256": "2aa3efc8aaf5eaa795de4f918d37b4a3691385080ba2a66b7ddf0728efd25c8d",
+      "native_symbol": "_lck_rw_init",
+      "evidence": "Disasm + adjacency: initializes rwlock state between _lck_rw_alloc_init (0x824a84c) and _lck_rw_free (0x824a96c)."
+    },
+    {
+      "original": "0xfffffe000824b354",
+      "original_size": 172,
+      "original_sha256": "e32bb8759738a43677b8abffd910b38c1f9f703779cf98e97a61116c0e40fa23",
+      "native_symbol": "_lck_rw_lock_exclusive",
+      "evidence": "Disasm: sets LCK_RW_WRITER bit 0x80000 via casa and records ctid at +0xc; strings lock_rw.c."
+    },
+    {
+      "original": "0xfffffe000824b400",
+      "original_size": 152,
+      "original_sha256": "6fc545b0538e75a7ed6a3476d33cae6ed73c679b5a7d231cadb04902588e4a85",
+      "native_symbol": "_lck_rw_lock_shared",
+      "evidence": "Disasm: increments shared reader count via casa following _lck_rw_lock_exclusive; strings lock_rw.c."
+    },
+    {
+      "original": "0xfffffe000824c784",
+      "original_size": 272,
+      "original_sha256": "00435ef73cbb2d9489d63c1a8b4302264d37ad075e14235d980bf4faafc9f9d0",
+      "native_symbol": "_lck_rw_sleep",
+      "evidence": "Disasm + adjacency: calls _assert_wait + _IORWLockUnlock, immediately before _lck_rw_sleep_deadline."
+    },
+    {
+      "original": "0xfffffe00082490cc",
+      "original_size": 84,
+      "original_sha256": "9c9be30b0ff548c47a1f04f2edbfbf49faf898e717bf5b8fca3bf9575434549b",
+      "native_symbol": "_lck_mtx_init",
+      "evidence": "Disasm + adjacency: 84B mutex init strictly between _lck_mtx_alloc_init (0x8249060) and _lck_mtx_free."
+    },
+    {
+      "original": "0xfffffe000840a114",
+      "original_size": 172,
+      "original_sha256": "55e96b879addb606961995b472c983d5b380d73691a01a1468213969c945848c",
+      "native_symbol": "_vfs_context_rele",
+      "evidence": "Disasm + adjacency: calls _thread_deallocate, _kauth_cred_unref, _kfree_type_impl_internal, strictly between _vfs_context_kernel and _vfs_context_ucred."
+    },
+    {
+      "original": "0xfffffe00084132bc",
+      "original_size": 156,
+      "original_sha256": "5ece4597e0ca5e70006efb70564665007d49391a9ec1af1087a2fb37d742d687",
+      "native_symbol": "_cpx_free",
+      "evidence": "Disasm + adjacency: zeroes/frees cpx strictly between _cpx_writeprotect and _cpx_is_sep_wrapped_key."
+    },
+    {
+      "original": "0xfffffe00086aecd4",
+      "original_size": 100,
+      "original_sha256": "83ca6a391d202d74a1d7dbdcee8d7771fb88d0e135a3afe978546cb06c9a7184",
+      "native_symbol": "_csblob_get_identity",
+      "evidence": "Disasm + adjacency: calls _csblob_find_blob_bytes strictly between _csblob_get_teamid and _csblob_get_cdhash."
+    },
+    {
+      "original": "0xfffffe0008729d58",
+      "original_size": 256,
+      "original_sha256": "0a936987e5dc8b36673175ad1c467a2353f3da065096a34fcfce050893a25856",
+      "native_symbol": "_sbuf_printf",
+      "evidence": "Disasm + adjacency: computes varargs from frame and calls ___doprnt + _sbuf_ensure_capacity, immediately before _sbuf_putc."
+    },
+    {
+      "original": "0xfffffe000838666c",
+      "original_size": 372,
+      "original_sha256": "47b576a3a808d835920b49740a15e589ee03d59a7bec8b1867fa80c3441f6f8c",
+      "native_symbol": "_copyinstr",
+      "evidence": "Disasm + adjacency: copyio.c 4-arg user string copy zeroing *lencopied ([x3]), immediately before _copyout."
+    },
+    {
+      "original": "0xfffffe000871f508",
+      "original_size": 80,
+      "original_sha256": "2a5825b138f74d25fad08493b5503eadb7448ec71919dd40df376a86a8508a6d",
+      "native_symbol": "_microuptime",
+      "evidence": "Adjacency: 80B routine immediately before _timevalsub (0x871f558), matching RELEASE _microuptime window."
+    },
+    {
+      "original": "0xfffffe00082b21c4",
+      "original_size": 80,
+      "original_sha256": "5603677b91d725eaa32fbab880a4e4dcb0a638a19dd2a62e6a4599f0c87c560a",
+      "native_symbol": "_zfree",
+      "evidence": "Disasm + adjacency: zeroes element via ___bzero before _zfree_ext, L=2 _zfree_nozero / R=2 _zfree_ro."
+    },
+    {
+      "original": "0xfffffe0008820778",
+      "original_size": 556,
+      "original_sha256": "b8056b4c1008488b61125e3a8a8ddcda32aa8a8fd0ecdc3fefdac35196757438",
+      "native_symbol": "__ZN11OSMetaClassD2Ev",
+      "evidence": "Corrected from C2: runtime teardown vs preModLoad check in 0x881fb6c"
+    },
+    {
+      "original": "0xfffffe000828d83c",
+      "original_size": 64,
+      "original_sha256": "fab091fc8b93752915dcc93d4f023607012081dfc1e054943c4b1571fc63cb81",
+      "native_symbol": "_thread_deallocate",
+      "evidence": "Disasm + adjacency: decrements thread refcount at +0x210, calls _os_ref_panic_underflow/_thread_deallocate_complete, immediately after _thread_deallocate_complete."
+    },
+    {
+      "original": "0xfffffe000840a444",
+      "original_size": 32,
+      "original_sha256": "54bec542aa77910375fd80ae79707bf09b2fe51f33fb3f37d83016b0f45eeef3",
+      "native_symbol": "_vnode_specrdev",
+      "evidence": "Disasm + adjacency: autda with 0x26e at [x0+0x78] reading +0x18 strictly between _vnode_clearfsnode and _vnode_isvroot."
+    },
+    {
+      "original": "0xfffffe000881fb6c",
+      "original_size": 388,
+      "original_sha256": "0673962113cd33e29d9f3d201cc966fa9c47359c671731b3d580a292ff17b454",
+      "native_symbol": "__ZN11OSMetaClassC2EPKcPKS_j",
+      "evidence": "Verified string OSMetaClass: preModLoad() wasn't called for class %s"
+    },
+    {
+      "original": "0xfffffe000827b080",
+      "original_size": 12,
+      "original_sha256": "96775b14bc99bd445b10caa5f5817167fbdfbafd4eeb337e3359404558324e0a",
+      "native_symbol": "_current_task",
+      "evidence": "12B: mrs x0, tpidr_el1; b _get_threadtask"
+    },
+    {
+      "original": "0xfffffe00089adc04",
+      "original_size": 44,
+      "original_sha256": "589f46f1a96a57b31417941de15d970addb96596defa9dd62a8475424d29d906",
+      "native_symbol": "_PE_i_can_has_debugger",
+      "evidence": "44B between PE_create_console and PE_update_panic_crc"
+    },
+    {
+      "original": "0xfffffe00088f3864",
+      "original_size": 44,
+      "original_sha256": "30c5b063ea98423b232ece865eaba31d89c0ec663f168f6ef3a1b75e4758a34b",
+      "native_symbol": "__ZN9IOCommandC2EPK11OSMetaClass",
+      "evidence": "44B calls IOCommand::MetaClassC2, signs vtable+0x10"
+    },
+    {
+      "original": "0xfffffe00088f38bc",
+      "original_size": 16,
+      "original_sha256": "36c614153927e889ba546ff5d63d9e12d41556108c9ba5f965a537c849f64fef",
+      "native_symbol": "__ZN9IOCommandD2Ev",
+      "evidence": "16B bti c; mov x8, #-1; str x8, [x0]; ret"
+    },
+    {
+      "original": "0xfffffe00086ae9ac",
+      "original_size": 12,
+      "original_sha256": "cc69ebf76870babe7c411c6192484957e0d33c8ac31e8007653d279554829f16",
+      "native_symbol": "_csblob_get_size",
+      "evidence": "12B bti c; ldr x0, [x0, #0x40]; ret matching ref"
+    },
+    {
+      "original": "0xfffffe00086ae9b8",
+      "original_size": 12,
+      "original_sha256": "875ab0ba2d050f3b79837a6eb1fd33fbba22cfffcf10a560cbe17ea0ce5590fa",
+      "native_symbol": "_csblob_get_addr",
+      "evidence": "12B bti c; ldr x0, [x0, #0x50]; ret matching ref"
+    },
+    {
+      "original": "0xfffffe0008861d2c",
+      "original_size": 180,
+      "original_sha256": "1257680b30098b9fe5dde7b98ebccd43a10ce1784ec49ea6fb2b8eec3fcf57c7",
+      "native_symbol": "__ZN8OSString11withCStringEPKc",
+      "evidence": "OSString::gMetaClass + vtable slot #0x80 matching ref"
+    },
+    {
+      "original": "0xfffffe000885a370",
+      "original_size": 196,
+      "original_sha256": "125158edd6253892656b5be2483bd3280efb1cf1c3b6293049fa160ccc9df033",
+      "native_symbol": "__ZN8OSNumber10withNumberEyj",
+      "evidence": "OSNumber::gMetaClass + vtable slot #0x78 matching ref"
+    },
+    {
+      "original": "0xfffffe000882c980",
+      "original_size": 180,
+      "original_sha256": "c7657ad48d20199e8156116b657f5030a4f92b50279514f566c22c9267fe7397",
+      "native_symbol": "__ZN12OSDictionary12withCapacityEj",
+      "evidence": "OSDictionary::gMetaClass + vtable slot #0xd0 matching ref"
+    },
+    {
+      "original": "0xfffffe000838acfc",
+      "original_size": 8,
+      "original_sha256": "686db36797a5f20f84523c9060632e03d06229d12a5df74c3d595c662c4c65ab",
+      "native_symbol": "_IOSimpleLockUnlock",
+      "evidence": "bti c; b _hw_lock_unlock matching ref"
+    },
+    {
+      "original": "0xfffffe00086ffd28",
+      "original_size": 16,
+      "original_sha256": "9bc74d705ddcd350e0b43b2f00c6ee1a2fa4ebcaec90455119303c8a1d465658",
+      "native_symbol": "_wakeup",
+      "evidence": "bti c; mov w1,#0; mov w2,#0; b _thread_wakeup_prim"
+    },
+    {
+      "original": "0xfffffe0008705360",
+      "original_size": 128,
+      "original_sha256": "6a60420abb167cd0490c14ac86d48fd70d4112284df11dde1489d7b4921c0078",
+      "native_symbol": "_sysctl_handle_opaque",
+      "evidence": "Verified prologue + 0x6827 blraa between sysctl_handle_string and can_write_experiment_factors"
+    },
+    {
+      "original": "0xfffffe00088236a8",
+      "original_size": 44,
+      "original_sha256": "1216a59d2b4275c80cb4ab2e9ccc73137ab06693e165f7f6318d27407cc95c7a",
+      "native_symbol": "__ZN8OSObjectC2Ev",
+      "evidence": "pacda OSObject vtable+0x10; mov w8,#1; str w8,[x0,#8]; ret"
+    },
+    {
+      "original": "0xfffffe0008861de0",
+      "original_size": 180,
+      "original_sha256": "3fc58358f55b6493e90214a296870776d64da1fe01b893a9132995f5e9e467b9",
+      "native_symbol": "__ZN8OSString17withCStringNoCopyEPKc",
+      "evidence": "OSString::gMetaClass + right after OSString::withCString"
+    },
+    {
+      "original": "0xfffffe00086e5c88",
+      "original_size": 144,
+      "original_sha256": "807300c721125da28bbdf2d7a484abbee2a1340b4891bd515e522ace08a27a6a",
+      "native_symbol": "_proc_pidversion",
+      "evidence": "loads w0 at [proc_ro,#0x18] after _proc_pid; confirmed between _proc_pid and _proc_find_ident"
+    },
+    {
+      "original": "0xfffffe0008971d08",
+      "original_size": 108,
+      "original_sha256": "65e2ba2aad82ddd5c94ea02911f379fef39de8f9bdce2286a7fd8c9cb40ab27a",
+      "native_symbol": "_IOCurrentTaskHasEntitlement",
+      "evidence": "1-arg entitlement check vs kernel_task before IOTaskHasEntitlement"
+    },
+    {
+      "original": "0xfffffe0008971d74",
+      "original_size": 108,
+      "original_sha256": "bdda68e687f5a363f93d19a52bcc4e05b6c164cc87380538d2897db1874a08fa",
+      "native_symbol": "_IOTaskHasEntitlement",
+      "evidence": "2-arg (task, entitlement) check after IOCurrentTaskHasEntitlement"
+    },
+    {
+      "original": "0xfffffe000881e5cc",
+      "original_size": 376,
+      "original_sha256": "a51686b8ac2dd268a0412728a1a0564139044c027988e40d358fb2cd2f5bd21f",
+      "native_symbol": "_bdevsw_add",
+      "evidence": "Called by IOStorageFamily after _bdevsw_isfree; exact prologue"
+    },
+    {
+      "original": "0xfffffe0008891590",
+      "original_size": 60,
+      "original_sha256": "bbb3a1ffd16a4921c6289842074cccf1353097993701247243969662d15ff272",
+      "native_symbol": "_IOLockFree",
+      "evidence": "1 after _IOLockAlloc; calls lck_mtx_destroy + kfree_type_impl_internal"
+    },
+    {
+      "original": "0xfffffe00088915fc",
+      "original_size": 20,
+      "original_sha256": "5c343a6ac739507326527073df8e226b76df635c8b0896863ecd76fd37cd71fa",
+      "native_symbol": "_IOLockWakeup",
+      "evidence": "Exact match: mov x0,x1; mov x1,x2; mov w2,#0; b _thread_wakeup_prim"
+    },
+    {
+      "original": "0xfffffe00082974f0",
+      "original_size": 152,
+      "original_sha256": "e292916996a4b7607322b39d3dd0fdd24da88bdac9a3a881b28cff7389bdcc89",
+      "native_symbol": "_thread_call_allocate",
+      "evidence": "Between _thread_call_allocate_with_qos and _thread_call_free"
+    },
+    {
+      "original": "0xfffffe00088bebe8",
+      "original_size": 68,
+      "original_sha256": "4bf1161c5a9a35ab2d4ff28eea4a57c73d96857653e945b7baa2df11dee39006",
+      "native_symbol": "__ZNK9IOService10isInactiveEv",
+      "evidence": "Exact vtable+0x298 PAC 0xc90d and w0,w0,#1 retab"
+    },
+    {
+      "original": "0xfffffe000889ac04",
+      "original_size": 372,
+      "original_sha256": "69f05044cf46280b8c33328990bfab95005cb6a6b705b751b4bb0d4615725430",
+      "native_symbol": "__ZN18IORegistryIterator11iterateOverEP15IORegistryEntryPK15IORegistryPlanej",
+      "evidence": "Between detachAll and iterateAll; matching prologue"
+    },
+    {
+      "original": "0xfffffe0008827f80",
+      "original_size": 180,
+      "original_sha256": "75f5b75ab1dc4797bb4339cd9e74f847d13bf0297beba29b33087a28bb6803ea",
+      "native_symbol": "__ZN20OSCollectionIterator14withCollectionEPK12OSCollection",
+      "evidence": "OSCollectionIterator::gMetaClass (0xfffffe000b033730) + vtab+0x90 initWithCollection; follows OSCollectionIteratornwEm"
+    },
+    {
+      "original": "0xfffffe000882981c",
+      "original_size": 180,
+      "original_sha256": "a0032376903cf4c2e11c0ac8cd676cdbd65bb3f319a2bb8508ee4eb1055bcb73",
+      "native_symbol": "__ZN6OSData12withCapacityEj",
+      "evidence": "OSData::gMetaClass (0xfffffe000b033758) + vtab+0x78 initWithCapacity; follows OSData::nw and precedes OSData::withBytes"
+    },
+    {
+      "original": "0xfffffe0008860660",
+      "original_size": 180,
+      "original_sha256": "b0c8a637d329d97dd961163e6c54beaf3cf02bf54233ecc98e8aa7994965efff",
+      "native_symbol": "__ZN5OSSet12withCapacityEj",
+      "evidence": "OSSet::gMetaClass + 1-arg prologue"
+    },
+    {
+      "original": "0xfffffe00088254f4",
+      "original_size": 180,
+      "original_sha256": "634e37bd5e17d3a56a53df33681d0630923defad12c4c1711a0a825b41fc027d",
+      "native_symbol": "__ZN7OSArray12withCapacityEj",
+      "evidence": "OSArray::gMetaClass + 1-arg prologue"
+    },
+    {
+      "original": "0xfffffe000885bd20",
+      "original_size": 204,
+      "original_sha256": "8e14a92ab2923b50106898e34549040792807aaa7326d89235eb34bec66ad1b5",
+      "native_symbol": "__ZN12OSOrderedSet12withCapacityEjPFiPK15OSMetaClassBaseS2_PvES3_",
+      "evidence": "OSOrderedSet::gMetaClass + 3-arg prologue"
+    },
+    {
+      "original": "0xfffffe000890dcfc",
+      "original_size": 48,
+      "original_sha256": "ac82faf5f67e0e40d02c514a9cec4c7de855ad7386c5421d1ed1e372e2cc8d2f",
+      "native_symbol": "__ZN18IOMemoryDescriptorC2EPK11OSMetaClass",
+      "evidence": "Inlined OSObjectC2 + IOMemoryDescriptor vtable+0x10 + str xzr,[x0,#0x18]"
+    },
+    {
+      "original": "0xfffffe000881ebb0",
+      "original_size": 320,
+      "original_sha256": "fd265db67b2d3713e83e48aa4717eb5b94959c356d6f363b6ad8d22708b1913b",
+      "native_symbol": "_cdevsw_add_with_bdev",
+      "evidence": "Called by IOStorageFamily #8 after _bdevsw_add; calls _cdevsw_add with bdev"
+    },
+    {
+      "original": "0xfffffe000881e744",
+      "original_size": 288,
+      "original_sha256": "d2d905257a9215957885cd6434246167cc5451425f820d61a3f9e87dd1d35d7b",
+      "native_symbol": "_bdevsw_remove",
+      "evidence": "Between _bdevsw_add and _cdevsw_isfree; cmp w0,#0x17 umull 0x38"
+    },
+    {
+      "original": "0xfffffe00082b5ff4",
+      "original_size": 148,
+      "original_sha256": "11475da2fffd809ac05ec296cc75443f6ed21ed911268e7d6d158c1674df5faa",
+      "native_symbol": "_current_thread_ro",
+      "evidence": "1 after _get_thread_ro: mrs tpidr_el1 + [x0,#0x3f0] + zone_id_require"
+    },
+    {
+      "original": "0xfffffe000840829c",
+      "original_size": 8,
+      "original_sha256": "0f8ba7d7ef9bd91bfbd3eaf0ccd2544f9777d4e548eb209460b600242931b792",
+      "native_symbol": "_vfs_context_current",
+      "evidence": "bti c; b _current_thread_ro matching ref"
+    },
+    {
+      "original": "0xfffffe0008409d14",
+      "original_size": 24,
+      "original_sha256": "17874be35847537af9e18fc1e4b35d82c5268bc8d9fce19b4b9075d690db17e7",
+      "native_symbol": "_vfs_context_suser",
+      "evidence": "ldr x8,[x0,#8]; ldr w8,[x8,#0x18]; cmp w8,#0; cset w0,ne; ret"
+    },
+    {
+      "original": "0xfffffe00086ac260",
+      "original_size": 12,
+      "original_sha256": "616e3b44557d7376926e8ebd973895cf8ac7fe13cc148d0c3862c5e546e300b7",
+      "native_symbol": "_kauth_cred_getuid",
+      "evidence": "bti c; ldr w0,[x0,#0x18]; ret, 1 after _kauth_guid_equal"
+    },
+    {
+      "original": "0xfffffe00083580d0",
+      "original_size": 76,
+      "original_sha256": "92fa8926eca2fd2964adc9bbb95ba95e851abf136fe9afe6eae352f7d489d9f1",
+      "native_symbol": "_strcasecmp",
+      "evidence": "ASCII case-insensitive string compare loop with no maxlen between _strprefix and _strchr"
+    },
+    {
+      "original": "0xfffffe0008820708",
+      "original_size": 112,
+      "original_sha256": "ef2128418fe223d4686fe6629dbc8c22df77c84b4eb2a3e9c339150f95f5abfa",
+      "native_symbol": "__ZN11OSMetaClassC2EPKcPKS_jPP4zoneS1_19zone_create_flags_t",
+      "evidence": "AMFI #8 callee: 7-arg OSMetaClass constructor calling OSMetaClassC2 + zone_create_ext"
+    },
+    {
+      "original": "0xfffffe00083b0f30",
+      "original_size": 56,
+      "original_sha256": "d89cde705609f351b93bb89af3746b8603f44c4aeab72cd0f608b5dd92c8c53b",
+      "native_symbol": "_memchr",
+      "evidence": "bti c; cbz x2; ldrsb loop matching ref _memchr"
+    },
+    {
+      "original": "0xfffffe00086aef9c",
+      "original_size": 144,
+      "original_sha256": "6e8e1ab74dafe1b4751d6c1127cb436c3fc5a1e4100afa75177aae45b65d3b59",
+      "native_symbol": "_csblob_os_entitlements_copy",
+      "evidence": "Loads x0+0xa0 autda 0xaa50 + retains; between _csblob_os_entitlements_set and _csblob_os_entitlements_get"
+    },
+    {
+      "original": "0xfffffe00086e82d0",
+      "original_size": 80,
+      "original_sha256": "2818316ac4025e5a6df260161cbb8e2279ae88d55ec75886a7166c444401f969",
+      "native_symbol": "_proc_getexecutablevnode",
+      "evidence": "ldr x16,[x0,#0x548]; autda #0x612c; bl _vnode_getwithref matching ref"
+    },
+    {
+      "original": "0xfffffe00086e7bcc",
+      "original_size": 32,
+      "original_sha256": "e11c499ab4a4707b6494f86101c52e84c8d3eba4cd67650161ea32fac8850d38",
+      "native_symbol": "_proc_task",
+      "evidence": "adrp/ldr task_offset; add x8,x0; ldrb [x0,#0x458]; tst #2 matching ref _proc_task"
+    },
+    {
+      "original": "0xfffffe00086e7d0c",
+      "original_size": 32,
+      "original_sha256": "db48bd59c868961b2109b318664f1b0dd75e23352d2713ffdc3de9db87b31a38",
+      "native_symbol": "_proc_is64bit",
+      "evidence": "cbz x0; ldrb [x0,#0x454]; tbnz #2 matching ref _proc_is64bit"
+    },
+    {
+      "original": "0xfffffe000886e54c",
+      "original_size": 1376,
+      "original_sha256": "12dd657b30705b6f8cd3a110eacd2f67fd680a67dbaad8d94e109e70c25f243d",
+      "native_symbol": "_os_log_create",
+      "evidence": "AMFI #8 callee taking (com.apple.MobileFileIntegrity, library_validation_failure); matches ref _os_log_create"
+    },
+    {
+      "original": "0xfffffe0008745e68",
+      "original_size": 24,
+      "original_sha256": "6498cb851a23722e656850265758961d4ae585ed9670bdbd2aa44a7a0d8dea1a",
+      "native_symbol": "_cs_blob_reset_cache",
+      "evidence": "0-arg ldadd #2 between ubc_cs_blob_revalidate and cs_validate_hash; called by AMFI init"
+    },
+    {
+      "original": "0xfffffe00082b2dc0",
+      "original_size": 124,
+      "original_sha256": "6d5acfe2292d5ef0a475c0a3b93f0b206f57b0b617bce4b38fa9f50d886d44c0",
+      "native_symbol": "_zone_require_ro",
+      "evidence": "124B between _zalloc_ro and _zalloc_ro_mut matching ref _zone_require_ro"
+    },
+    {
+      "original": "0xfffffe0008720318",
+      "original_size": 72,
+      "original_sha256": "0c694e5e97e8beab0b56007f59fb03ee06d7f197a836488f3dc15c77a977223c",
+      "native_symbol": "_nanotime",
+      "evidence": "calls _clock_get_calendar_nanotime, between _timevalfix and _ratecheck"
+    },
+    {
+      "original": "0xfffffe0008891944",
+      "original_size": 20,
+      "original_sha256": "99930e4963c61e840d97fac4beeb1b30c03d2ab7999fde2fbeedf4a185a320ab",
+      "native_symbol": "_IORWLockAlloc",
+      "evidence": "20B: loads IORWLock grp, mov x1,#0; b lck_rw_alloc_init matching ref"
+    },
+    {
+      "original": "0xfffffe0008891958",
+      "original_size": 16,
+      "original_sha256": "899a32eeb871681b97a61f422e57f4e58780204cff7012e9b18ab404158038e5",
+      "native_symbol": "_IORWLockFree",
+      "evidence": "16B: loads IORWLock grp into x1; b lck_rw_free matching ref"
+    },
+    {
+      "original": "0xfffffe0008891968",
+      "original_size": 8,
+      "original_sha256": "d33fdb74881bcff46b1cf4fc3e20479b1882e0e683789e80e6d650554066a1aa",
+      "native_symbol": "_IORWLockGetMachLock",
+      "evidence": "8B: bti c; ret matching ref"
+    },
+    {
+      "original": "0xfffffe0008891970",
+      "original_size": 16,
+      "original_sha256": "fafb195912c7ebbf2f86d857147527f8351bc292d53b3b9e9d3180bbb19c8eaa",
+      "native_symbol": "_IOSimpleLockAlloc",
+      "evidence": "16B: loads grp into x0; b lck_spin_alloc_init matching ref"
+    },
+    {
+      "original": "0xfffffe0008705f90",
+      "original_size": 500,
+      "original_sha256": "5406d2248e3ab485f90fd8cba07de5f7e31978b52e26051fe3405d9cd67e3398",
+      "native_symbol": "_kernel_sysctlbyname",
+      "evidence": "500B 5-arg function immediately after _sys_sysctlbyname, called by AMFI init"
+    },
+    {
+      "original": "0xfffffe0008863d38",
+      "original_size": 364,
+      "original_sha256": "1f22254fa22637a363607b1b810bc45a52c042d84776ae0f6ca124da57d03078",
+      "native_symbol": "__ZN8OSSymbol17withCStringNoCopyEPKc",
+      "evidence": "between withString and withCString; iOS RELEASE adds rorgn_contains check, same 1-arg ABI"
+    },
+    {
+      "original": "0xfffffe000882249c",
+      "original_size": 12,
+      "original_sha256": "eacee867bca8bd548e83141056717c7521637cf58fc5b0f7a6a52051439ece7b",
+      "native_symbol": "__ZNK11OSMetaClass13getSuperClassEv",
+      "evidence": "12B ldr x0,[x0,#0x10];ret between reservedCalled and getClassDictionary"
+    },
+    {
+      "original": "0xfffffe0008951260",
+      "original_size": 336,
+      "original_sha256": "cf51082141d5f15c117d779b8f24b70d5fa53d7b5bfe810ec2d0cd85968cd010",
+      "native_symbol": "__ZN19IOHistogramReporter4withEP9IOServicetyPKcyiP24IOHistogramSegmentConfig",
+      "evidence": "singleton between IOHistogramReporter C2Ev and overrideBucketValues"
+    },
+    {
+      "original": "0xfffffe00088f3110",
+      "original_size": 196,
+      "original_sha256": "597a3848d6c3c409325a75f44af162f0ecfeccc9506d6ffa8a15c51b7ff82a6b",
+      "native_symbol": "__ZN13IOCommandGate11commandGateEP8OSObjectPFiS1_PvS2_S2_S2_E",
+      "evidence": "singleton between IOCommandGate C2Ev and runActionBlock"
+    },
+    {
+      "original": "0xfffffe000894f330",
+      "original_size": 236,
+      "original_sha256": "74f03c84c75cb6e6eeb15a64266187824bbae215aee4de02a6eee20103061a16",
+      "native_symbol": "__ZN15IOStateReporter4withEP9IOServicetiy",
+      "evidence": "singleton between IOStateReporter C2Ev and _getStateIndices"
+    },
+    {
+      "original": "0xfffffe000894d6e8",
+      "original_size": 204,
+      "original_sha256": "b879d33a32d5b3156c040aadc3e4140f95637a01f630b10dd7e9eee2a66f6574",
+      "native_symbol": "__ZN16IOSimpleReporter4withEP9IOServicety",
+      "evidence": "singleton between IOSimpleReporter C2Ev and setValue"
+    },
+    {
+      "original": "0xfffffe000894d8c4",
+      "original_size": 280,
+      "original_sha256": "6b8b8cadfb599eb80960281b6525b5de5a24dfd4cdac1361a6030adfb4785f9c",
+      "native_symbol": "__ZN16IOSimpleReporter14incrementValueEyx",
+      "evidence": "singleton between setValue and getValue"
+    },
+    {
+      "original": "0xfffffe0008952668",
+      "original_size": 808,
+      "original_sha256": "f39b675f979ae558e3d99e4e8fc0dcc702d4300364ac870133f5ce7afc6fba98",
+      "native_symbol": "__ZN14IOReportLegend17addReporterLegendEP9IOServiceP10IOReporterPKcS5_",
+      "evidence": "singleton between getLegend and addLegendEntry"
+    },
+    {
+      "original": "0xfffffe00089523f4",
+      "original_size": 348,
+      "original_sha256": "3b6e1641a1a21ea944732127aab6f9ffe725deb789d26ad35ac0328ca6df3d47",
+      "native_symbol": "__ZN14IOReportLegend4withEP7OSArray",
+      "evidence": "matches ref 300B prolog+tail between C2Ev and getLegend"
+    },
+    {
+      "original": "0xfffffe0008896828",
+      "original_size": 156,
+      "original_sha256": "a56970fe324fe5b8f989640b61bf8f0a454e748d929d6c4f03568c022c70d09d",
+      "native_symbol": "__Z20IODTMatchNubWithKeysP15IORegistryEntryPKc",
+      "evidence": "singleton between IODTCompareNubName and IODTFindMatchingEntries"
+    },
+    {
+      "original": "0xfffffe000894c190",
+      "original_size": 312,
+      "original_sha256": "d8c635c8a89791cca829883eddb656cbd94fe136752c2fd1bef84f1e0257eb5f",
+      "native_symbol": "__ZN10IOReporter12updateReportEP19IOReportChannelListjPvS2_",
+      "evidence": "singleton between updateAllReports and addChannel"
+    },
+    {
+      "original": "0xfffffe00088c4504",
+      "original_size": 300,
+      "original_sha256": "a6661345fc124cee4fe5c9213107beb20842b0857158d92c3e5c217c4c6d0dd7",
+      "native_symbol": "__ZN9IOService12nameMatchingEPKcP12OSDictionary",
+      "evidence": "calls OSSymbol::withCString with x20=x1 dictionary, matches ref"
+    },
+    {
+      "original": "0xfffffe00088c5004",
+      "original_size": 400,
+      "original_sha256": "e1296b8d3f83e7746ad17aea66bed609171c1ad68750a01d95adda9542978257",
+      "native_symbol": "__ZN9IOService23registryEntryIDMatchingEyP12OSDictionary",
+      "evidence": "matches ref 344B prolog taking (uint64_t, OSDictionary*)"
+    },
+    {
+      "original": "0xfffffe000882cb10",
+      "original_size": 220,
+      "original_sha256": "04c2aaa645fe4473e01c0770ced7d513d488f6f236c4869574841329de6a9c7f",
+      "native_symbol": "__ZN12OSDictionary11withObjectsEPPK8OSObjectPPK8OSStringjj",
+      "evidence": "220B stp x24,x23 + 4-arg move calling OSDictionary vtable +0xe0 (initWithObjects(..., const OSString**, ...)); disambiguates from 0x882ca34 (+0xd8 OSSymbol)."
+    },
+    {
+      "original": "0xfffffe00088255a8",
+      "original_size": 204,
+      "original_sha256": "8f31cfd0875f5c397c1b1479b7237c4b7def89049a5cf4b8adae2463bc1fb505",
+      "native_symbol": "__ZN7OSArray11withObjectsEPPK8OSObjectjj",
+      "evidence": "matches ref 180B 3-arg move (x21=x0,x20=x1,x19=x2)"
+    },
+    {
+      "original": "0xfffffe000885e728",
+      "original_size": 180,
+      "original_sha256": "931adea86131af5b9d4f7e4216b34053f4b05b7ae8beb9d398eebd91aa2a198e",
+      "native_symbol": "__ZN11OSSerialize12withCapacityEj",
+      "evidence": "singleton between OSSerialize::C2Ev and OSSerializerMetaClass"
+    },
+    {
+      "original": "0xfffffe00088f9cec",
+      "original_size": 232,
+      "original_sha256": "170b7f6df14a8f1b5c6b375a5fcc37a7b23d3bd94940197e8866556918182384",
+      "native_symbol": "__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmm",
+      "evidence": "matches ref 208B stp x24,x23 prolog"
+    },
+    {
+      "original": "0xfffffe00088fa190",
+      "original_size": 236,
+      "original_sha256": "bad3745e2c4a788e85935a56cafcc0be153452273061e0d623e5d999a9b54ed8",
+      "native_symbol": "__ZN24IOBufferMemoryDescriptor12withCapacityEmjb",
+      "evidence": "matches ref 212B mov x21,x2;x20,x1;x19,x0"
+    },
+    {
+      "original": "0xfffffe00088fd9dc",
+      "original_size": 268,
+      "original_sha256": "1b526999f3ba58362f5674d84aad8b5d3eb8ab05919afa74936ea9e943fa76a7",
+      "native_symbol": "__ZN12IODMACommand17withSpecificationEPFbPS_NS_9Segment64EPvjEhyNS_14MappingOptionsEyjP8IOMapperS2_",
+      "evidence": "matches ref 244B sub sp,#0x60;stp x26,x25 prolog"
+    },
+    {
+      "original": "0xfffffe000890e8f4",
+      "original_size": 244,
+      "original_sha256": "eda6caef0837065766f3fa68c23821e4cc32aed7669cc326c2a425af1046c1e2",
+      "native_symbol": "__ZN18IOMemoryDescriptor11withOptionsEPvjjP4taskjP8IOMapper",
+      "evidence": "singleton matching ref 220B stp x26,x25 prolog"
+    },
+    {
+      "original": "0xfffffe000897773c",
+      "original_size": 276,
+      "original_sha256": "5b692eb606ee7de9905aecdbde7450dc68efe06c7ef1a138279ea6ab50a7d8f2",
+      "native_symbol": "__ZN19IOPerfControlClient15copyWorkContextEv",
+      "evidence": "singleton calling kalloc_ext/kalloc_type_impl"
+    },
+    {
+      "original": "0xfffffe00086e7d54",
+      "original_size": 60,
+      "original_sha256": "ec71130cf27527f8c570fc1183da85bd01d3ea645c978e85c92320b3f47644ee",
+      "native_symbol": "_proc_isinitproc",
+      "evidence": "singleton between proc_is64bit_data and proc_setpidversion"
+    },
+    {
+      "original": "0xfffffe00086edc18",
+      "original_size": 12,
+      "original_sha256": "6093fdd3d959ebd2e704ba0b530470ceee27b3b2f81d673ccc8cdddeed17b8da",
+      "native_symbol": "_proc_pgrpid",
+      "evidence": "singleton 12B ldr w0,[x0,#0x24];ret between pthread_jit_allowlist and sessionid"
+    },
+    {
+      "original": "0xfffffe00086ee3e4",
+      "original_size": 248,
+      "original_sha256": "258d83f27f433233f0d5abb43786635306531a43e65eb73867edf3e19732eeba",
+      "native_symbol": "_proc_get_syscall_filter_mask",
+      "evidence": "singleton between get_syscall_filter_mask_size and set_syscall_filter_mask"
+    },
+    {
+      "original": "0xfffffe00086aec2c",
+      "original_size": 136,
+      "original_sha256": "be4a071b496d35c777d0bff69515b9f93a0aeff83eb85d09383660af9071033e",
+      "native_symbol": "_csproc_get_blob",
+      "evidence": "singleton between csblob_get_hashtype and csvnode_get_blob"
+    },
+    {
+      "original": "0xfffffe00086b31d4",
+      "original_size": 76,
+      "original_sha256": "881f7fb4677041fe6f2beff2ce0b1eff1c82764983c92b9a39d7e5fe979891a5",
+      "native_symbol": "_fg_get_vnode",
+      "evidence": "singleton between dupfdopen and fp_getfvp"
+    },
+    {
+      "original": "0xfffffe00086afd98",
+      "original_size": 124,
+      "original_sha256": "98386c40bf1cf1291e92dbaff1ea4c4dff01b02fabe3dd997dbda36d9ce993ea",
+      "native_symbol": "_csproc_get_platform_identifier",
+      "evidence": "singleton calling ubc_cs_blob_get"
+    },
+    {
+      "original": "0xfffffe00086e7bec",
+      "original_size": 144,
+      "original_sha256": "c0d1c396c7cf45097d6850a5c616b7208b02ca20f9ab5927a798f56e41231ac0",
+      "native_symbol": "_proc_ucred",
+      "evidence": "loads 64-bit x0 at [proc_ro,#0x28] between proc_task and proc_ucred_locked"
+    },
+    {
+      "original": "0xfffffe00086e8320",
+      "original_size": 80,
+      "original_sha256": "c94f4b40d46db21585325bd7d86a67d92029aff0c07d7391b2aa71b473d66496",
+      "native_symbol": "_proc_getexecutablevnode_noblock",
+      "evidence": "singleton calling vnode_getwithref_noblock"
+    },
+    {
+      "original": "0xfffffe000877c570",
+      "original_size": 304,
+      "original_sha256": "66b03cc2e275af3b85e853abba5908c33bdec61b8b029c6fe7ec4007a0db7c27",
+      "native_symbol": "_sock_getsockname",
+      "evidence": "matches ref sock_getsockname [x19,#0x20]->#0x48"
+    },
+    {
+      "original": "0xfffffe00084091d0",
+      "original_size": 92,
+      "original_sha256": "ada9577b53913c6f3930dfd3bb40b2b36b4192e5f860c8770ae07810160ca378",
+      "native_symbol": "_vfs_vnodecovered",
+      "evidence": "calls vnode_getwithref, between vfs_devblocksize and vfs_devvp"
+    },
+    {
+      "original": "0xfffffe0008408478",
+      "original_size": 48,
+      "original_sha256": "010ffd1056cec36b40187943c37851ad5d055fcf45dde21ec056beace8a6298d",
+      "native_symbol": "_vfs_name",
+      "evidence": "48B strlcpy vfc_name, matches ref vfs_name"
+    },
+    {
+      "original": "0xfffffe00084084a8",
+      "original_size": 32,
+      "original_sha256": "14497bded76776602cdfc665192b290b9fb304daefd4b99fc28299f00791deb0",
+      "native_symbol": "_vfs_typenum",
+      "evidence": "32B ldr w0,[x16,#0x18];ret, matches ref vfs_typenum"
+    },
+    {
+      "original": "0xfffffe000840a348",
+      "original_size": 60,
+      "original_sha256": "42e793ff00a6ecdfba4620612f508b9b91f5c2b5c7bc66ca2e423a871b9de6d6",
+      "native_symbol": "_vnode_isonexternalstorage",
+      "evidence": "ldrb [x16,#0x928] tbnz #6, matches ref"
+    },
+    {
+      "original": "0xfffffe000840aec8",
+      "original_size": 204,
+      "original_sha256": "bfe1d4a0b3d31500e5d15db089fc8275f1ba094c08c35687921291dcca6cf6b5",
+      "native_symbol": "_vnode_setmountedon",
+      "evidence": "orr x8,x8,#1 between vnode_clearnoflush and vnode_settag"
+    },
+    {
+      "original": "0xfffffe000840af94",
+      "original_size": 204,
+      "original_sha256": "961972eb6de5d83ee82af89e73223dd1408fc06d0f06e3cc6cae3655c52dbcfb",
+      "native_symbol": "_vnode_clearmountedon",
+      "evidence": "and x8,x8,#-2 between vnode_clearnoflush and vnode_settag"
+    },
+    {
+      "original": "0xfffffe00084064a4",
+      "original_size": 76,
+      "original_sha256": "b2413fc4022d1618c232598d4ba50b4ef0db28f8a657316fddc42a8940fee437",
+      "native_symbol": "_vnode_setasnamedstream",
+      "evidence": "singleton calling vnode_setasnamedstream_internal"
+    },
+    {
+      "original": "0xfffffe000840b078",
+      "original_size": 44,
+      "original_sha256": "85f796e76b0f137af0edb791a065dbf399773681398d639be589ef1c3e7204a3",
+      "native_symbol": "_vnode_parent",
+      "evidence": "44B ldr x16,[x0,#0xc0] matching ref vnode_parent"
+    },
+    {
+      "original": "0xfffffe00083dad54",
+      "original_size": 92,
+      "original_sha256": "4a3f3cc6e4484e0e4ae93704c4f517d69d3c3ec6f1ecd714ec3ea67dc9fd4382",
+      "native_symbol": "_vnode_hasdirtyblks",
+      "evidence": "singleton ldr x8,[x0,#0x88]"
+    },
+    {
+      "original": "0xfffffe00084139ec",
+      "original_size": 208,
+      "original_sha256": "ecc4c53e2753c5fdafa71e4539735f3594ab9a78298e2cb3037a35173a29eec7",
+      "native_symbol": "_cp_os_version",
+      "evidence": "singleton between cp_is_valid_class and doc_tombstone_get"
+    },
+    {
+      "original": "0xfffffe00084230f8",
+      "original_size": 84,
+      "original_sha256": "c7f7bb9a70b2d8c7f51360268388f9848dc1d457c8b1c60ebb33dcde37c598dd",
+      "native_symbol": "_decmpfs_cnode_free",
+      "evidence": "singleton 1-arg free matching ref/nat"
+    },
+    {
+      "original": "0xfffffe00084181e8",
+      "original_size": 480,
+      "original_sha256": "2b123c661db2e5afe0efd21d329eecc2bf80d27da82e86ef9388166c2684ebd0",
+      "native_symbol": "_fifo_ioctl",
+      "evidence": "singleton between fifo_select and fifo_write"
+    },
+    {
+      "original": "0xfffffe00083c5e04",
+      "original_size": 120,
+      "original_sha256": "7da45cf26c966a8332a64fd985c76ba2d44a6312aea0608b11197a3d94954083",
+      "native_symbol": "_cluster_max_io_size",
+      "evidence": "cmp w1,#2 between cluster_init and cluster_zero"
+    },
+    {
+      "original": "0xfffffe000871f2ac",
+      "original_size": 76,
+      "original_sha256": "8bc12c1f2bf5202befb06f9c0eedcf698c4662304a3740ed893611647cd9ffa3",
+      "native_symbol": "_microtime",
+      "evidence": "calls clock_get_calendar_microtime between settimeofday and getitimer"
+    },
+    {
+      "original": "0xfffffe0008741acc",
+      "original_size": 64,
+      "original_sha256": "03f40e32ee8bae493027c0a8c1793676c6bbb761a0dd11be28f0069313b569bb",
+      "native_symbol": "_ubc_getsize",
+      "evidence": "64B ldr x0,[x16,#0x20];ret matching ref ubc_getsize"
+    },
+    {
+      "original": "0xfffffe000874296c",
+      "original_size": 8,
+      "original_sha256": "87436863b965406d4cc73d54e5ca00174cdf1c1427b0023bd1667c8224d08d36",
+      "native_symbol": "_ubc_upl_range_needed",
+      "evidence": "8B branch matching ref ubc_upl_range_needed"
+    },
+    {
+      "original": "0xfffffe0008742974",
+      "original_size": 84,
+      "original_sha256": "454b0f7c7a4f988a0ddc6453c4e598f807e987834aa582226ae82c82df2ce5dc",
+      "native_symbol": "_ubc_is_mapped",
+      "evidence": "84B and w8,w8,#0x80;str w8,[x1] matching ref"
+    },
+    {
+      "original": "0xfffffe00087429c8",
+      "original_size": 76,
+      "original_sha256": "07c0533f1168df79720bbfd8822fa271d933ef9db5a0a37b455e530e8c675743",
+      "native_symbol": "_ubc_is_mapped_writable",
+      "evidence": "76B mov w9,#0x90;bics matching ref"
+    },
+    {
+      "original": "0xfffffe0008742a14",
+      "original_size": 76,
+      "original_sha256": "4a685be5d86515858b43e853d173448f4de1f7ace2fdd1e181904d76fbfbea1b",
+      "native_symbol": "_ubc_was_mapped_writable",
+      "evidence": "76B mov w9,#0x208;bics matching ref"
+    },
+    {
+      "original": "0xfffffe00083b0e28",
+      "original_size": 56,
+      "original_sha256": "c3c50f49b5b1dba2161fa393cb439b2e76905b3851cb585a41cd1552ad57cbf6",
+      "native_symbol": "_crc32",
+      "evidence": "56B crc32 table loop matching ref/nat"
+    },
+    {
+      "original": "0xfffffe00083b0e60",
+      "original_size": 124,
+      "original_sha256": "a594696ea9d7a5a164b73bcf3c67707b75a8e8fbf6915464fb33ef5831b56fbf",
+      "native_symbol": "_random",
+      "evidence": "124B and w0,w8,#0x7fffffff;ret matching ref/nat"
+    },
+    {
+      "original": "0xfffffe00083b0edc",
+      "original_size": 84,
+      "original_sha256": "cb1b402d1678c1e4c949753cccf6374d30b91d1d628589968af180845c3f0ddc",
+      "native_symbol": "_strsep",
+      "evidence": "84B loop matching ref/nat _strsep"
+    },
+    {
+      "original": "0xfffffe00082726e0",
+      "original_size": 80,
+      "original_sha256": "582201afd3645febee5e5bb15e1e20cb7dc1ea3742a7c9acc839e982e99cc227",
+      "native_symbol": "_smr_leave",
+      "evidence": "80B calling __enable_preemption_underflow between smr_enter and smr_ack_ipi"
+    },
+    {
+      "original": "0xfffffe00082081b4",
+      "original_size": 12,
+      "original_sha256": "d81a6809f44fa6dc4b5926986d74ff6c7aeec7cd278ab31bae93d2b5b4d2a2da",
+      "native_symbol": "_mach_continuous_time",
+      "evidence": "12B mrs x0,s3_4_c15_c10_6;ret Apple continuous counter, 0-arg ABI"
+    },
+    {
+      "original": "0xfffffe0008272f78",
+      "original_size": 44,
+      "original_sha256": "55066128ec0ab66500214d57ae3684a8b5f8eb11756b6c0c0b34ee84354ca5d8",
+      "native_symbol": "_smr_hash_init_empty",
+      "evidence": "44B and x8,#-8 + orr #0x3f<<48 matching ref _smr_hash_init_empty"
+    },
+    {
+      "original": "0xfffffe000839c77c",
+      "original_size": 16,
+      "original_sha256": "e6f801f1a987661f7488f07887410dc403f35642cb98af3f402ea63fcb51f5b8",
+      "native_symbol": "__get_commpage_priv_address",
+      "evidence": "16B bti c; adrp; ldr x0; ret after _commpage_populate matching ref __get_commpage_priv_address"
+    },
+    {
+      "original": "0xfffffe00088a1ef0",
+      "original_size": 216,
+      "original_sha256": "1f9c1985004ffde5978dc72115ca6b8236293e8d02f62f764f27cf1562fa3934",
+      "native_symbol": "__ZN15IORegistryEntry16propertyHasValueEPKcPK8OSObject",
+      "evidence": "vtable slot 0x148 matching ref EPKcPK8OSObject"
+    },
+    {
+      "original": "0xfffffe00088a2250",
+      "original_size": 216,
+      "original_sha256": "94dd346c2eda9c0c1d84a2d676368b725d94212344440e0370048876bd9ac953",
+      "native_symbol": "__ZNK15IORegistryEntry16propertyHasValueEPKcPK8OSObjectPK15IORegistryPlanej",
+      "evidence": "const vtable slot 0x78 matching ref EPKcPK8OSObjectPK15IORegistryPlanej"
+    },
+    {
+      "original": "0xfffffe0008245164",
+      "original_size": 80,
+      "original_sha256": "fbcbce7bbc02fac77caa9aac131af9fd00e29fef79b71cc5a576d551b7f828cc",
+      "native_symbol": "_kern_os_zfree",
+      "evidence": "Exact match with mach.release _kern_os_zfree between _krealloc_shared_data and _kern_os_typed_free"
+    },
+    {
+      "original": "0xfffffe00086aee50",
+      "original_size": 48,
+      "original_sha256": "702961c441fb73c981734b45af92c125c4d8fe9bc0b6dd95cf3d19e41ff36e1f",
+      "native_symbol": "_csblob_get_trust_level",
+      "evidence": "Between _csblob_get_auxiliary_info and _csblob_get_code_directory; reads csb_pmap_cs_entry+0xcc"
+    },
+    {
+      "original": "0xfffffe00086aee8c",
+      "original_size": 112,
+      "original_sha256": "29bd4a6ceef70874ba32a06c47fee11d0c974a8fc12b4b4935c48c4e289c5cd4",
+      "native_symbol": "_csblob_entitlements_dictionary_copy",
+      "evidence": "Immediately after _csblob_get_code_directory; autda 0xaa50 + braa 0x423 matching mach.release"
+    },
+    {
+      "original": "0xfffffe00086aef28",
+      "original_size": 116,
+      "original_sha256": "70f58524164393304b0989854b5bacad9c54b621dbca6f77cb54f84332da229c",
+      "native_symbol": "_csblob_os_entitlements_set",
+      "evidence": "Retains x1 + pacda 0xaa50 at x19+0xa0; exact match with mach.release _csblob_os_entitlements_set"
+    },
+    {
+      "original": "0xfffffe00086af02c",
+      "original_size": 44,
+      "original_sha256": "aa687a232110c37fa4a8981de12172ed6cf18efd5b5d92142f579a3835c455f7",
+      "native_symbol": "_csblob_os_entitlements_get",
+      "evidence": "Loads x0+0xa0 autda 0xaa50 without retain; exact match with mach.release _csblob_os_entitlements_get"
+    },
+    {
+      "original": "0xfffffe00086af958",
+      "original_size": 296,
+      "original_sha256": "857ce8136e784919f1d015f979b1f279ed9c62c5594fa75266c6b73ccbb2a527",
+      "native_symbol": "_csfg_get_teamid",
+      "evidence": "Between _csfg_get_validation_category and _csfg_get_csblob; autda 0x853c matching mach.release"
+    },
+    {
+      "original": "0xfffffe00086afa80",
+      "original_size": 92,
+      "original_sha256": "972b0dfb35b894c99d6dde93a47796b63a6f60965122c4675c0d64a52ac884ce",
+      "native_symbol": "_csfg_get_csblob",
+      "evidence": "bti c + autda 0x853c + autda 0x11b5; exact match with mach.release _csfg_get_csblob"
+    },
+    {
+      "original": "0xfffffe0008720650",
+      "original_size": 128,
+      "original_sha256": "9818a663a1fbfa092f46fd808d14512ae77a00ec715609d385ec83c26c4563bb",
+      "native_symbol": "_check_trust_cache_runtime_for_uuid",
+      "evidence": "Between _trust_cache_runtime_init and _unload_trust_cache; TXM selector 0x10"
+    },
+    {
+      "original": "0xfffffe0008720edc",
+      "original_size": 168,
+      "original_sha256": "4b02dfb2e03eb4927ec330bec239790c9c951cd387608abd585ee1864093dfda",
+      "native_symbol": "_query_trust_cache",
+      "evidence": "After _load_legacy_trust_cache, before _query_trust_cache_for_rem; TXM selector 0xe"
+    },
+    {
+      "original": "0xfffffe0008720f84",
+      "original_size": 124,
+      "original_sha256": "300e272b90fb99fbf167f1367404e179898d7dc2b0b20e050906ff4c1e6a3e79",
+      "native_symbol": "_query_trust_cache_for_rem",
+      "evidence": "Between _query_trust_cache and _load_static_trust_cache; TXM selector 0xf"
+    },
+    {
+      "original": "0xfffffe0008721744",
+      "original_size": 80,
+      "original_sha256": "fec7844b12fac120f699b22997986cd2f556fc33de414fe4c2d43fd939bb2d51",
+      "native_symbol": "_enable_developer_mode",
+      "evidence": "After _secure_channel_shared_page; TXM selector 0x1f with arg=1"
+    },
+    {
+      "original": "0xfffffe0008721794",
+      "original_size": 80,
+      "original_sha256": "769ce42386a94f509d48ed1577ad9c932d1b23a3bd95ccf7500b318dfcd25c20",
+      "native_symbol": "_disable_developer_mode",
+      "evidence": "Before _developer_mode_state; TXM selector 0x1f with arg=0"
+    },
+    {
+      "original": "0xfffffe0008721800",
+      "original_size": 64,
+      "original_sha256": "a24fb92931cd1c2cdb32b724b162264c9f2313f06257220770b6567a01ca6eaa",
+      "native_symbol": "_restricted_execution_mode_enable",
+      "evidence": "After _developer_mode_state; TXM selector 0x6"
+    },
+    {
+      "original": "0xfffffe0008721840",
+      "original_size": 44,
+      "original_sha256": "fa371fd20e9e16d3186872978afc215f6567f76d6bb1722413d2ebcbbb771ab7",
+      "native_symbol": "_restricted_execution_mode_state",
+      "evidence": "Between _restricted_execution_mode_enable and _update_csm_device_state; returns 0/0x2e/0x35"
+    },
+    {
+      "original": "0xfffffe000872186c",
+      "original_size": 72,
+      "original_sha256": "3773169c4d50fa805a55e72d9e674b6c3fa5c4be142298ddd5cb665c754f9df1",
+      "native_symbol": "_update_csm_device_state",
+      "evidence": "After _restricted_execution_mode_state; TXM selector 0x8"
+    },
+    {
+      "original": "0xfffffe00087218b4",
+      "original_size": 100,
+      "original_sha256": "c7ab97b8f066c51fbb6980667ef07030a6a87887eb831a98365371ec0a4398a3",
+      "native_symbol": "_complete_security_boot_mode",
+      "evidence": "After _update_csm_device_state; TXM selector 0x9"
+    },
+    {
+      "original": "0xfffffe0008721918",
+      "original_size": 8,
+      "original_sha256": "224d4df0836ae187285a713f6eab38d506f106d5205135a58ab1548d5684fce9",
+      "native_symbol": "_garbage_collect_provisioning_profiles",
+      "evidence": "After _complete_security_boot_mode; tail-calls csm_free_provisioning_profiles"
+    },
+    {
+      "original": "0xfffffe0008721fb0",
+      "original_size": 8,
+      "original_sha256": "88c379f927a27dae6bab6f54304ef35e9771a78b8f6246038846b4b1a054da99",
+      "native_symbol": "_set_compilation_service_cdhash",
+      "evidence": "Tail-calls txm_set_compilation_service_cdhash before _match_compilation_service_cdhash"
+    },
+    {
+      "original": "0xfffffe0008721fb8",
+      "original_size": 8,
+      "original_sha256": "53b9dcbb77e242a6a6f49d29bc8517425d186877191fa7771a28297cd8dcc3e7",
+      "native_symbol": "_match_compilation_service_cdhash",
+      "evidence": "Tail-calls txm_match_compilation_service_cdhash before _set_local_signing_public_key"
+    },
+    {
+      "original": "0xfffffe0008721fc0",
+      "original_size": 76,
+      "original_sha256": "46735b6a369a3503573b6b8b89f8c9a70823d81710679a35e41b86022fe00c2c",
+      "native_symbol": "_set_local_signing_public_key",
+      "evidence": "TXM selector 0x1a before _get_local_signing_public_key"
+    },
+    {
+      "original": "0xfffffe000872200c",
+      "original_size": 84,
+      "original_sha256": "d17741967cb0de51349e9ba09bc95cf2034e2fc41cdcabfcc0ad78ecca93771f",
+      "native_symbol": "_get_local_signing_public_key",
+      "evidence": "TXM selector 0x1b returning key ptr"
+    },
+    {
+      "original": "0xfffffe0008722060",
+      "original_size": 76,
+      "original_sha256": "118503c57bf01b6fb54929de5f38ac3beee19813b999206b525c86fbf7a082e4",
+      "native_symbol": "_unrestrict_local_signing_cdhash",
+      "evidence": "TXM selector 0x1c after _get_local_signing_public_key"
+    },
+    {
+      "original": "0xfffffe00087220ac",
+      "original_size": 256,
+      "original_sha256": "e5ebc6c93f9e1f328f78282afad65ca8db55cca15333de0ee1da12a005c21eb0",
+      "native_symbol": "_csm_resolve_os_entitlements_from_proc",
+      "evidence": "Checks csm_enabled byte + proc_require before _kernel_image4_storage_data"
+    },
+    {
+      "original": "0xfffffe0008740f6c",
+      "original_size": 156,
+      "original_sha256": "5d024fad74d19dfa90972ecfc8e495a6d2d6b408d145c16e999408feda1a5544",
+      "native_symbol": "_csblob_register_profile",
+      "evidence": "Immediately after _csblob_get_der_entitlements before _ubc_info_init_internal"
+    },
+    {
+      "original": "0xfffffe0008863c3c",
+      "original_size": 252,
+      "original_sha256": "800ae49d1d4019baa79ab0c5b537bb86de661ccff0ed411763adc564aeee8a64",
+      "native_symbol": "__ZN8OSSymbol10withStringEPK8OSString",
+      "evidence": "Between __ZN8OSSymbolC2Ev and __ZN8OSSymbol17withCStringNoCopyEPKc"
+    },
+    {
+      "original": "0xfffffe000820fa00",
+      "original_size": 104,
+      "original_sha256": "c47eb17e433e93de67b792cbb2fe046aad8244d85ffb05f36d6ff223995e31ab",
+      "native_symbol": "_kdp_register_callout",
+      "evidence": "Between _Debugger and _register_additional_panic_data_buffer; allocates 32B callout entry storing fn (x0) at +8 and arg (x1) at +24."
+    },
+    {
+      "original": "0xfffffe000826dc3c",
+      "original_size": 784,
+      "original_sha256": "80c22981c5135b057efe9eb38b0bffe6416b26a4219caf7a79b6f905945a15c2",
+      "native_symbol": "_sched_disable_acc_rail",
+      "evidence": "Sole function between _sched_enable_acc_rail (0x826d9d0) and _suspend_cluster_powerdown (0x826df4c); 784B vs 780B in ref."
+    },
+    {
+      "original": "0xfffffe00083874d0",
+      "original_size": 324,
+      "original_sha256": "5a8db5f2ce34e45dd78183721e37f941bfd01128a218b0e95f2682f2fbaf29f1",
+      "native_symbol": "_ml_arm_sleep",
+      "evidence": "Sole function between _cpu_cluster_id (0x83874bc) and _cpu_machine_idle_init (0x8387614)."
+    },
+    {
+      "original": "0xfffffe000838f374",
+      "original_size": 56,
+      "original_sha256": "7a6b035e6cc7105ec31ef75475526446b6eadfac8e2ebbbbd9ce44f4a11f893a",
+      "native_symbol": "_ml_stack_remaining",
+      "evidence": "Between _sched_perfcontrol_ml_set_interrupts_without_measurement and _ml_get_abstime_offset; compares sp+8 against TPIDR_EL1->cpu_data->intstack_top (16KiB) else thread->kernel_stack."
+    },
+    {
+      "original": "0xfffffe0008390db0",
+      "original_size": 20,
+      "original_sha256": "f3993c6e5bba88155782ea3d2e1cf7ccf6d2278064f12b96c332e82ab4788417",
+      "native_symbol": "_ml_get_cpu_count",
+      "evidence": "Immediately after _ml_io_map; loads topology_info+4 (num_cpus)."
+    },
+    {
+      "original": "0xfffffe0008390dc4",
+      "original_size": 24,
+      "original_sha256": "fe501ba24881765660e38d9bd16d16345448d92d2283a0ffb96d0f5aaa734751",
+      "native_symbol": "_ml_get_boot_cpu_number",
+      "evidence": "Immediately after _ml_get_cpu_count; loads topology_info->boot_cpu->cpu_id."
+    },
+    {
+      "original": "0xfffffe0008390ddc",
+      "original_size": 72,
+      "original_sha256": "688a0bb644f8660d67c134d8c99f277ca7eebf3f3ebb676968df4a6b17afed0d",
+      "native_symbol": "_ml_get_cpu_number",
+      "evidence": "Iterates topology_info->cpus matching (x0 & 0xffff) == phys_id and returns cpu index or -1."
+    },
+    {
+      "original": "0xfffffe0008390e24",
+      "original_size": 100,
+      "original_sha256": "859ba2b479949abe42d78373044c9a5362c024e2d204e52421a1eefbb896dfd4",
+      "native_symbol": "_ml_get_cluster_number",
+      "evidence": "Iterates topology_info->cpus matching (x0 & 0xffff) == phys_id and returns cluster_id or -1."
+    },
+    {
+      "original": "0xfffffe0008390e88",
+      "original_size": 72,
+      "original_sha256": "287bacf1025681ba63a87de14b1213dfbe6db18fd8d3786286d59de214889de5",
+      "native_symbol": "_ml_get_cpu_number_local",
+      "evidence": "Reads MPIDR_EL1 and iterates topology_info->cpus matching phys_id to return local cpu_id."
+    },
+    {
+      "original": "0xfffffe0008390ed0",
+      "original_size": 104,
+      "original_sha256": "8261333ebbb6365b6fc8be1d186d11ca32818d0b22cbf842af7663fba338197e",
+      "native_symbol": "_ml_get_cluster_number_local",
+      "evidence": "Reads MPIDR_EL1 and iterates topology_info->cpus matching phys_id to return local cluster_id."
+    },
+    {
+      "original": "0xfffffe0008390f38",
+      "original_size": 20,
+      "original_sha256": "1818e89a7cb058d5803afe2657f662a1076b99ef6f1991d71e6378c819533d76",
+      "native_symbol": "_ml_get_max_cpu_number",
+      "evidence": "Immediately before _ml_lockdown_handler_register; loads topology_info+8 (max_cpu_id)."
+    },
+    {
+      "original": "0xfffffe0008829b0c",
+      "original_size": 204,
+      "original_sha256": "cd17bf249bd2a2f44a2536ba4abe1935deb50db3006c6305fe4598895836dcac",
+      "native_symbol": "__ZN6OSData8withDataEPKS_jj",
+      "evidence": "Between OSData::withBytesNoCopy and OSData::clipForCopyout; takes 3 args (x0, x1, x2 -> x21, x20, x19) matching OSData::withData(const OSData*, unsigned int, unsigned int)."
+    },
+    {
+      "original": "0xfffffe000882cbec",
+      "original_size": 196,
+      "original_sha256": "1d6a9cab71141578532e6491571b01e8ce2070db72f252d9c6b103a436572350",
+      "native_symbol": "__ZN12OSDictionary14withDictionaryEPKS_j",
+      "evidence": "Between OSDictionary::withObjects and OSDictionary::setObject; takes 2 args (x0, x1 -> x20, x19) matching OSDictionary::withDictionary(const OSDictionary*, unsigned int)."
+    },
+    {
+      "original": "0xfffffe0008861c78",
+      "original_size": 180,
+      "original_sha256": "48b0159cd6d39ce57e3ebe7053b2c55ea0c7e8f6763210a82ad4eb74b2090fa2",
+      "native_symbol": "__ZN8OSString10withStringEPKS_",
+      "evidence": "Sole function between OSString::initWithStringOfLength (0x8861b50) and OSString::withCString (0x8861d2c)."
+    },
+    {
+      "original": "0xfffffe00088dfa50",
+      "original_size": 36,
+      "original_sha256": "134e31cbd967193085501ef8945f8954e9056715e45c7684ff7ff9ed9fd25f00",
+      "native_symbol": "__ZN9IOService13getPowerStateEv",
+      "evidence": "Between IOService::getAggressiveness and IOService::askChangeDown; checks [x0+104]==1 then loads [x0+96]->+352 (myCurrentState) else 0."
+    },
+    {
+      "original": "0xfffffe00088f1b3c",
+      "original_size": 220,
+      "original_sha256": "411197765945686aac1b2493ded6fcb8d260783f299fb98323382ce4a0fa3ced",
+      "native_symbol": "__ZN22IOInterruptEventSource20interruptEventSourceEP8OSObjectPFvS1_PS_iEP9IOServicei",
+      "evidence": "Sole function between IOInterruptEventSource::IOInterruptEventSource() (0x88f1af4) and block-based interruptEventSource (0x88f1c18)."
+    },
+    {
+      "original": "0xfffffe00088f4948",
+      "original_size": 180,
+      "original_sha256": "ef2f2078d019bc673e6c2750b418ce320a8f9ee5c27d36e4cbe30cb3e751756b",
+      "native_symbol": "__ZN13IOCommandPool12withWorkLoopEP10IOWorkLoop",
+      "evidence": "Immediately after IOCommandPool::IOCommandPool(); takes 1 arg (x0 -> x19) matching IOCommandPool::withWorkLoop(IOWorkLoop*)."
+    },
+    {
+      "original": "0xfffffe00088fa0b0",
+      "original_size": 224,
+      "original_sha256": "aa75639ad7b9745294a2e25565a96f925f1c4ee6ad5560a4ffaf699806d845b5",
+      "native_symbol": "__ZN24IOBufferMemoryDescriptor11withOptionsEjmm",
+      "evidence": "Sole function between IOBufferMemoryDescriptor::inTaskWithGuardPages (0x88f9fb4) and withCapacity (0x88fa190)."
+    },
+    {
+      "original": "0xfffffe000890e734",
+      "original_size": 212,
+      "original_sha256": "2ea17020e3df71a9cac50e2886bfd4bd1af535eb9931ebc3cfb23c6bf9bfe1ca",
+      "native_symbol": "__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj",
+      "evidence": "Sole function between IOMemoryDescriptor::withAddressRange (0x890e64c) and withAddressRanges (0x890e808)."
+    },
+    {
+      "original": "0xfffffe000890e808",
+      "original_size": 236,
+      "original_sha256": "9ff086e31ec6f28c5f23ad08026c26bd0fa7ba4148c4e45bb8f7e94f7d735afc",
+      "native_symbol": "__ZN18IOMemoryDescriptor17withAddressRangesEP14IOVirtualRangejjP4task",
+      "evidence": "Sole function between IOMemoryDescriptor::withPhysicalAddress (0x890e734) and withOptions (0x890e8f4); called by IOGPUFamily (0xa2fae44) and IOSurface (0xa5713b0)."
+    },
+    {
+      "original": "0xfffffe00089490a0",
+      "original_size": 180,
+      "original_sha256": "3fa7b8441d87f2c4b817469f44701d02278186f5a3b37e2c0360c59944e91c5c",
+      "native_symbol": "__ZN17IOSharedDataQueue12withCapacityEj",
+      "evidence": "First of two functions between IOSharedDataQueue::IOSharedDataQueue() (0x8949058) and setQueueSize (0x8949218); trapped in CoreAnalyticsFamily at 0xfffffff009e1dd3c with x0=0x4000."
+    },
+    {
+      "original": "0xfffffe0008949154",
+      "original_size": 196,
+      "original_sha256": "31bcf89f93ab4d8c383e006fe05537e6cb3dcd99f90e5fd481a0762105938fed",
+      "native_symbol": "__ZN17IOSharedDataQueue11withEntriesEjj",
+      "evidence": "Second of two functions between IOSharedDataQueue::IOSharedDataQueue() (0x8949058) and setQueueSize (0x8949218); 196B immediately preceding setQueueSize."
+    },
+    {
+      "original": "0xfffffe00082b6598",
+      "original_size": 44,
+      "original_sha256": "847cc0a5a040b3bdf7382a8f9e7481e846a1b04f890f7e71bd7720834cf94d12",
+      "native_symbol": "_get_task_map",
+      "evidence": "Between _check_actforsig and _get_task_map_reference; returns task->map."
+    },
+    {
+      "original": "0xfffffe00082f6624",
+      "original_size": 140,
+      "original_sha256": "fcdda72c02dc6701525037556438176924733771e6b4a7dfeeff675462d50a36",
+      "native_symbol": "_vm_kernel_addrhide",
+      "evidence": "Between _vm_kernel_addrhash and _vm_kernel_addrperm_external; matches ref _vm_kernel_addrhide prologue (sbfx/bfxil/adrp bounds check)."
+    },
+    {
+      "original": "0xfffffe00087264f0",
+      "original_size": 264,
+      "original_sha256": "6093154b05bdef73af6b5a80013cf462b841bae46b2cce5d0ace14407579e894",
+      "native_symbol": "_kern_stack_snapshot_with_reason",
+      "evidence": "Sole function between _microstackshot and _sysctl_kern_msgbuf."
+    },
+    {
+      "original": "0xfffffe0008825674",
+      "original_size": 196,
+      "original_sha256": "688e9b1d66c65c28599f99bc14fb6a28d2f351d2c0ce8344c80253ec3117b55a",
+      "native_symbol": "__ZN7OSArray9withArrayEPKS_j",
+      "evidence": "Sole function between OSArray::withObjects and OSArray::setObject."
+    },
+    {
+      "original": "0xfffffe0008829a58",
+      "original_size": 180,
+      "original_sha256": "c424584a472c8657ac83cebf6193aa52e9c218057488119ad2c7d7d84b30a8c1",
+      "native_symbol": "__ZN6OSData8withDataEPKS_",
+      "evidence": "Between OSData::withBytesNoCopy and OSData::withData(const OSData*, uint, uint)."
+    },
+    {
+      "original": "0xfffffe000882ca34",
+      "original_size": 220,
+      "original_sha256": "338f8d9fc6f3b94516742d7c5bf86d74850caaf303315b5ec183f34d4f3845fd",
+      "native_symbol": "__ZN12OSDictionary11withObjectsEPPK8OSObjectPPK8OSSymboljj",
+      "evidence": "Calling OSDictionary vtable +0xd8 (initWithObjects(..., const OSSymbol**, ...))."
+    },
+    {
+      "original": "0xfffffe000885ea50",
+      "original_size": 200,
+      "original_sha256": "781a9ba80f7c33ecf7e7b9fd73b6de86a9cb55c9135dba27e1a51086bcd2b642",
+      "native_symbol": "__ZN12OSSerializer9forTargetEPvPFbS0_S0_P11OSSerializeES0_",
+      "evidence": "Between OSSerializer::OSSerializer() and OSSet::isEqualTo; takes 3 args (x0..x2)."
+    },
+    {
+      "original": "0xfffffe00088607e0",
+      "original_size": 196,
+      "original_sha256": "54cf18deeaacc8307137f7bd2b613d6864ffc7820d2db0f51a0b6a359a6045f0",
+      "native_symbol": "__ZN5OSSet9withArrayEPK7OSArrayj",
+      "evidence": "Calls OSSet vtable +0xe0 (initWithArray)."
+    },
+    {
+      "original": "0xfffffe00088608a4",
+      "original_size": 196,
+      "original_sha256": "95b4e8c3430c86c8b8429a10ef608de9f2128e8fd60d93b3cb1cafdefa3274ba",
+      "native_symbol": "__ZN5OSSet7withSetEPKS_j",
+      "evidence": "Calls OSSet vtable +0xe8 (initWithSet)."
+    },
+    {
+      "original": "0xfffffe00088684d8",
+      "original_size": 180,
+      "original_sha256": "0034fcdc031de133babdd7c6b0ecf92e4ef1342a13c19dba2d4d6a9a47ae06e6",
+      "native_symbol": "__ZN11OSSerialize10setIndexedEb",
+      "evidence": "Between OSSerialize::binaryWithCapacity and OSSerialize::addBinaryObject; matches 1-arg prologue."
+    },
+    {
+      "original": "0xfffffe00088c3e0c",
+      "original_size": 300,
+      "original_sha256": "116a7747b57f7932182465b0852563ec342d26b3aa7a70b6ccbbb0f3c71054a6",
+      "native_symbol": "__ZN9IOService15serviceMatchingEPK8OSStringP12OSDictionary",
+      "evidence": "Calls OSSymbol::withString (0x8863c40) then sets property matching key in dictionary."
+    },
+    {
+      "original": "0xfffffe00088f5ca8",
+      "original_size": 236,
+      "original_sha256": "b556874e910b5488e644875512021235ad104d3a2e9cc50e7e6f890f11b42030",
+      "native_symbol": "__ZN16IODMAEventSource14dmaEventSourceEP8OSObjectP9IOServicePFvS1_PS_P12IODMACommandiyyES8_j",
+      "evidence": "Between IODMAEventSource::IODMAEventSource() and IOFilterInterruptEventSource::getFilterAction."
+    },
+    {
+      "original": "0xfffffe00088f69f4",
+      "original_size": 236,
+      "original_sha256": "2118d2730fb57f23b2f7ca8ec07f79cd2f1d093e99e8c16ceec4d1c26b402b22",
+      "native_symbol": "__ZN28IOFilterInterruptEventSource26filterInterruptEventSourceEP8OSObjectPFvS1_P22IOInterruptEventSourceiEPFbS1_PS_EP9IOServicei",
+      "evidence": "Between function-ptr interruptEventSource and block-based filterInterruptEventSource."
+    },
+    {
+      "original": "0xfffffe00088f99a4",
+      "original_size": 196,
+      "original_sha256": "6b7efa3aae16741bb7b845a2b302f5f143624a7e7de20bfd89e24e4f30fed54f",
+      "native_symbol": "__ZN24IOBufferMemoryDescriptorD2Ev",
+      "evidence": "Between IOBufferMemoryDescriptor::IOBufferMemoryDescriptor(const OSMetaClass*) and operator delete."
+    },
+    {
+      "original": "0xfffffe00088f9dd4",
+      "original_size": 248,
+      "original_sha256": "39874ac9080da877b0388106020f5f7c7296244e50caed5dd4f024a045feaf1b",
+      "native_symbol": "__ZN24IOBufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjj",
+      "evidence": "Between inTaskWithOptions(4-arg) and inTaskWithGuardPages; takes 6 args (x0..x5)."
+    },
+    {
+      "original": "0xfffffe00088fd570",
+      "original_size": 168,
+      "original_sha256": "3d42c38d4e923f57c6d8978b048beeb03e31dee16858b6e26baec112d160182a",
+      "native_symbol": "__ZN12IODMACommandD2Ev",
+      "evidence": "Between IODMACommand::IODMACommand(const OSMetaClass*) and operator delete."
+    },
+    {
+      "original": "0xfffffe00088fdae8",
+      "original_size": 132,
+      "original_sha256": "811d2bd747c8bb8a34d4f58c37ea2f4918213d1540ef180c697dd3e758c801eb",
+      "native_symbol": "__ZNK12IODMACommand21getIOMemoryDescriptorEv",
+      "evidence": "Sole function between IODMACommand::withSpecification and IODMACommand::getNumAddressBits."
+    },
+    {
+      "original": "0xfffffe000893cc6c",
+      "original_size": 100,
+      "original_sha256": "e157d896579345f8bef5e7bf296b76bdf925907ef381cdd08f4a7aa0d84b942f",
+      "native_symbol": "__ZN12IOUserClient27copyObjectForPortNameInTaskEP4taskjPP8OSObject",
+      "evidence": "Between copyPortNameForObjectInTask and copyObjectForPortNameInTask(..., OSSharedPtr)."
+    }
+  ],
+  "data": [
+    {
+      "original": "0xfffffe0007cadf88",
+      "native_symbol": "__ZN9IOService9metaClassE",
+      "addend": 0,
+      "evidence": "Constant pointer slot in __DATA_CONST pointing to __ZN9IOService10gMetaClassE (0xb036280)."
+    },
+    {
+      "original": "0xfffffe0007cadf90",
+      "native_symbol": "__ZN8OSString9metaClassE",
+      "addend": 0,
+      "evidence": "Constant pointer slot in __DATA_CONST pointing to __ZN8OSString10gMetaClassE (0xb0339f0)."
+    },
+    {
+      "original": "0xfffffe0007c7c208",
+      "native_symbol": "__ZN15IORegistryEntry9metaClassE",
+      "addend": 0,
+      "evidence": "Constant pointer slot in __DATA_CONST pointing to __ZN15IORegistryEntry10gMetaClassE (0xb0342c0)."
+    },
+    {
+      "original": "0xfffffe000b035940",
+      "native_symbol": "_gIOPublishNotification",
+      "addend": 0,
+      "evidence": "IOService::initialize stores IOServicePublish OSSymbol* here"
+    },
+    {
+      "original": "0xfffffe000b035948",
+      "native_symbol": "_gIOFirstPublishNotification",
+      "addend": 0,
+      "evidence": "IOService::initialize stores IOServiceFirstPublish OSSymbol* here"
+    },
+    {
+      "original": "0xfffffe000b035950",
+      "native_symbol": "_gIOFirstMatchNotification",
+      "addend": 0,
+      "evidence": "IOService::initialize stores IOServiceFirstMatch OSSymbol* here"
+    },
+    {
+      "original": "0xfffffe000b035938",
+      "native_symbol": "_gIOServiceNotificationUserKey",
+      "addend": 0,
+      "evidence": "IOService::initialize stores IOServiceNotificationUser OSSymbol* here"
+    },
+    {
+      "original": "0xfffffe000afbc700",
+      "native_symbol": "__vfs_smr",
+      "addend": 0,
+      "evidence": "apfs smr_enter/smr_leave target with {2,2,0,0} layout before _vnop_searchfs_desc matching ref __vfs_smr"
+    },
+    {
+      "original": "0xfffffe000b036468",
+      "native_symbol": "_gIOPropertyMatchKey",
+      "addend": 0,
+      "evidence": "IOService::initialize stores OSSymbol 'IOPropertyMatch' at 0xfffffe00088becdc; used by apfs 0xfffffe000ab53c80 (GOT 0xfffffe000816fd70) to filter IOMedia by BSD Major/Minor."
+    },
+    {
+      "original": "0xfffffe000b0344d8",
+      "native_symbol": "_gIOParentMatchKey",
+      "addend": 0,
+      "evidence": "IOService::initialize stores OSSymbol 'IOParentMatch' at 0xfffffe00088bed2c; imported by IOAVFamily and IOHDCPFamily."
+    },
+    {
+      "original": "0xfffffe000b034210",
+      "native_symbol": "_gIODTPHandleKey",
+      "addend": 0,
+      "evidence": "IODT initialize stores OSSymbol 'AAPL,phandle' at 0xfffffe00088932c8; imported by AppleARMPlatform, IOAVFamily, and IOHDCPFamily."
+    },
+    {
+      "original": "0xfffffe000b036450",
+      "native_symbol": "_gIOAllCPUInitializedKey",
+      "addend": 0,
+      "evidence": "IOService::initialize stores OSSymbol 'IOAllCPUInitialized' at 0xfffffe00088bf4fc; imported by AppleARMPlatform and AppleARMWatchdogTimer."
+    }
+  ],
+  "sites": [
+    {
+      "site": "0xfffffe0007e7f798",
+      "native_symbol": "_unixnu_kernel_stack_shift",
+      "evidence": "iPadOS 18.6.2 (22G100) AppleMobileFileIntegrity's only GOT slot for PAGE_SHIFT_CONST (0xfffffe0007bb0ad0). Read by _CEElementIterate (0xfffffe00095d4088) for its stack-margin check ((sp + 0x70) & ((1 << *slot) - 1) < 0x80 -> error 2 -> OSEntitlements.cpp:827 panic 14). On the 4 KiB native kernel PAGE_SHIFT_CONST=12 wraps every 4 KiB inside a valid 16 KiB stack; binding this slot to _unixnu_kernel_stack_shift (15) matches UniXNU 24A446/26C5035r fixtures while leaving PAGE_SHIFT_CONST untouched for all other components."
+    }
+  ]
+}
