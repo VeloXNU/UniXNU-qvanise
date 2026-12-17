@@ -18,10 +18,15 @@ struct bridge_ctrl_msg {
     uint8_t data[BRIDGE_CTRL_MAX];
 };
 
+extern void nt01_host_reboot_trigger(void) __attribute__((weak_import));
+extern void nt01_host_handoff_ios_trigger(void) __attribute__((weak_import));
+
 struct qul_bridge_runtime {
     QulArena arena;
     struct qul_bridge_ops ops;
     int ops_ready;
+    volatile int reboot_pending;
+    volatile int handoff_ios_pending;
 
     char putc_line[LINE_BUF_CAP];
     size_t putc_len;
@@ -384,21 +389,21 @@ size_t qul_bridge_console_write(const void *bytes, size_t count)
     return count;
 }
 
-static int queue_ctrl_rsp(struct qul_bridge_runtime *rt, uint16_t opcode,
-                          uint16_t status, uint32_t seq, uint32_t value)
+static int queue_wire_msg(struct qul_bridge_runtime *rt, uint8_t channel,
+                          uint8_t msg_flags, const void *payload, uint16_t len)
 {
     int ok = 0;
+    if (!payload || len > BRIDGE_CTRL_MAX)
+        return 0;
     uint64_t flags = irq_save_disable();
     if (spin_try_lock(&rt->tx_ctrl_lock)) {
         if (rt->ctrl_count < BRIDGE_CTRL_SLOTS) {
             struct bridge_ctrl_msg *m = &rt->ctrl_q[rt->ctrl_tail];
-            m->channel = QUL_CH_CTRL_RSP;
-            m->flags = 0u;
-            m->len = 12u;
-            qul_put_le16(m->data + 0, opcode);
-            qul_put_le16(m->data + 2, status);
-            qul_put_le32(m->data + 4, seq);
-            qul_put_le32(m->data + 8, value);
+            m->channel = channel;
+            m->flags = msg_flags;
+            m->len = len;
+            for (uint16_t i = 0u; i < len; ++i)
+                m->data[i] = ((const uint8_t *)payload)[i];
             rt->ctrl_tail = (uint8_t)((rt->ctrl_tail + 1u) % BRIDGE_CTRL_SLOTS);
             rt->ctrl_count++;
             ok = 1;
@@ -407,6 +412,17 @@ static int queue_ctrl_rsp(struct qul_bridge_runtime *rt, uint16_t opcode,
     }
     irq_restore(flags);
     return ok;
+}
+
+static int queue_ctrl_rsp(struct qul_bridge_runtime *rt, uint16_t opcode,
+                          uint16_t status, uint32_t seq, uint32_t value)
+{
+    uint8_t buf[12];
+    qul_put_le16(buf + 0, opcode);
+    qul_put_le16(buf + 2, status);
+    qul_put_le32(buf + 4, seq);
+    qul_put_le32(buf + 8, value);
+    return queue_wire_msg(rt, QUL_CH_CTRL_RSP, 0u, buf, sizeof(buf));
 }
 
 static void schedule_snap_release_locked(struct qul_bridge_runtime *rt)
@@ -440,6 +456,15 @@ void qul_bridge_service_deferred(void)
     irq_restore(flags);
     if (ptr && rt->ops_ready && rt->ops.free_mem)
         rt->ops.free_mem(rt->ops.cookie, ptr, cap);
+
+    if (__atomic_exchange_n(&rt->reboot_pending, 0, __ATOMIC_ACQ_REL)) {
+        if (&nt01_host_reboot_trigger)
+            nt01_host_reboot_trigger();
+    }
+    if (__atomic_exchange_n(&rt->handoff_ios_pending, 0, __ATOMIC_ACQ_REL)) {
+        if (&nt01_host_handoff_ios_trigger)
+            nt01_host_handoff_ios_trigger();
+    }
 }
 
 static void handle_ctrl_req(struct qul_bridge_runtime *rt, const uint8_t *payload, size_t len)
@@ -616,6 +641,24 @@ static void handle_ctrl_req(struct qul_bridge_runtime *rt, const uint8_t *payloa
         }
         break;
     }
+
+    case QUL_CTRL_HANDOFF_IOS: {
+        uint8_t notice[16];
+        qul_put_le32(notice + 0, 2u); /* QUL_MODE_IOS */
+        qul_put_le32(notice + 4, arg1 ? arg1 : 1u);
+        qul_put_le32(notice + 8, 0x05acu);
+        qul_put_le32(notice + 12, 0x12abu);
+        (void)queue_ctrl_rsp(rt, opcode, QUL_STATUS_OK, req_seq, 1u);
+        (void)queue_wire_msg(rt, QUL_CH_HANDOFF, (uint8_t)(QUL_FLAG_URGENT | QUL_FLAG_EOF),
+                             notice, sizeof(notice));
+        __atomic_store_n(&rt->handoff_ios_pending, 1, __ATOMIC_RELEASE);
+        break;
+    }
+
+    case QUL_CTRL_REBOOT:
+        (void)queue_ctrl_rsp(rt, opcode, QUL_STATUS_OK, req_seq, 1u);
+        __atomic_store_n(&rt->reboot_pending, 1, __ATOMIC_RELEASE);
+        break;
 
     default:
         (void)queue_ctrl_rsp(rt, opcode, QUL_STATUS_ERR_UNSUP, req_seq, 0u);

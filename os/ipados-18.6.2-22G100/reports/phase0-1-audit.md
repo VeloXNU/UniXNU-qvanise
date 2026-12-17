@@ -2,7 +2,7 @@
 
 **Generated**: 2026-12-09
 **Workspace (Linux)**: `./`
-**Build Staging (Mac)**: `user@mac-build-host:/Volumes/data/nt01-ipados18/`
+**Build Staging (Mac)**: `jlw@m3-max.local:/Volumes/data/nt01-ipados18/`
 **Safety Isolation**: Read-only on `nt01-kit/`, `nt01-unixnu/`, `metal2adreno/`. Zero UFS writes, zero device flashing.
 
 ---

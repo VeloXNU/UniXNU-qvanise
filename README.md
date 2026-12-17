@@ -3,16 +3,16 @@
 <p>
   <img alt="OS" src="https://img.shields.io/badge/OS-iPadOS%2027.2.1%20%26%2018.6.2-0284C7?style=flat-square">
   <img alt="SoC" src="https://img.shields.io/badge/SoC-SM8650%20%C2%B7%20Adreno%20750-6366F1?style=flat-square">
-  <img alt="Baseline" src="https://img.shields.io/badge/Baseline-rev%2046%20%C2%B7%2020%2F20%20PASS-059669?style=flat-square">
+  <img alt="Baseline" src="https://img.shields.io/badge/Baseline-rev%2052%20%C2%B7%2020%2F20%20PASS-059669?style=flat-square">
   <img alt="GPU" src="https://img.shields.io/badge/GPU%20100%25-UBWC%204.0%20%2B%20HW%20Preempt-2563EB?style=flat-square">
-  <img alt="120Hz" src="https://img.shields.io/badge/120Hz-Up%20to%20120.0%20FPS-0EA5E9?style=flat-square">
-  <img alt="Kernel" src="https://img.shields.io/badge/Kernel-Native%2016KB%20XNU-1E293B?style=flat-square">
+  <img alt="120Hz" src="https://img.shields.io/badge/120Hz-Zero--Drop%20120.0%20FPS-0EA5E9?style=flat-square">
+  <img alt="DualOS" src="https://img.shields.io/badge/VeloBoot-64G%20DSU%20Picker-1E293B?style=flat-square">
 </p>
 
 Reference Qualcomm Snapdragon 8 Gen 3 (`SM8650`, Adreno 750) multi-OS device port for **nubia Pad Pro (`qvanise`)**, supporting both **`iPadOS 27.2.1` (`24B156`, Darwin `25.5.0`)** and **`iPadOS 18.6.2` (`22G100`, Darwin `24.6.0`)** on `arm64e`, published under [VeloXNU](https://github.com/VeloXNU) with `unixnu` ecosystem compatibility.
 
 > **GitHub Topic**: `unixnu` (required for UniXNU device catalog discovery).  
-> **Verified Reports**: [**iPadOS 27.2.1 (`rev 46`)**](docs/PROGRESS-REPORT-REV46.md) · [**iPadOS 18.6.2 (`22G100`)**](docs/PROGRESS-REPORT-IPADOS18.md) · *(Previous 27.0.1 report: [`docs/PROGRESS-REPORT-REV45.md`](docs/PROGRESS-REPORT-REV45.md))*
+> **Verified Reports**: [**iPadOS 27.2.1 (`rev 52`)**](docs/PROGRESS-REPORT-REV52.md) · [**GPU 100% Report (`rev 46`)**](docs/PROGRESS-REPORT-REV46.md) · [**iPadOS 18.6.2 Zero-Drop (`0x6ba18009`)**](docs/PROGRESS-REPORT-IPADOS18.md)
 
 ---
 
@@ -20,20 +20,21 @@ Reference Qualcomm Snapdragon 8 Gen 3 (`SM8650`, Adreno 750) multi-OS device por
 
 | OS Release | Kernel / Build | Status | Hardware Benchmark (`Adreno 750` + `metal2adreno` ABI 11) | Profile & Detailed Report |
 | :--- | :--- | :---: | :--- | :--- |
-| **`iPadOS 27.2.1`** | `24B156` (`Darwin 25.5.0`, XNU `12377` Native 16KB) | **Default (`rev 46`)** | `20/20` PASS (`0x6ba66d91`), `110.5 FPS` active / **`119.9 FPS` warm `CC_DRAG`**, `99.2%` HW preempt, `0` errors / `0` SMMU faults | `kernel/` · [`docs/PROGRESS-REPORT-REV46.md`](docs/PROGRESS-REPORT-REV46.md) |
-| **`iPadOS 18.6.2`** | `22G100` (`Darwin 24.6.0`, `xnu-11417.140.69`) | **120Hz Bring-Up** | `105.4 FPS` overall / `116.0 FPS` active / **`120.0 FPS` `CC_DRAG` (`0` drops, `119.7` 1%-low)** (`0x6bac40c1`), **`100.0%` (`896/896`)** HW preempt, `0` SMMU faults | [`os/ipados-18.6.2-22G100/`](os/ipados-18.6.2-22G100/) · [`docs/PROGRESS-REPORT-IPADOS18.md`](docs/PROGRESS-REPORT-IPADOS18.md) |
+| **`iPadOS 27.2.1`** | `24B156` (`Darwin 25.5.0`, XNU `12377` Native 16KB) | **Default (`rev 52`)** | `20/20` PASS (`0x6bab6677` on 64G DSU: `112.8 FPS` active, `0` faults) · `0x6ba018de` 7-scene + OTA (`5,672` swaps, `119.9` warm `CC_DRAG`) · `0x6ba66d91` (`11,139` swaps, `99.2%` HW preempt) | `kernel/` · [`docs/PROGRESS-REPORT-REV52.md`](docs/PROGRESS-REPORT-REV52.md) · [`rev 46`](docs/PROGRESS-REPORT-REV46.md) |
+| **`iPadOS 18.6.2`** | `22G100` (`Darwin 24.6.0`, `xnu-11417.140.69`) | **Zero-Drop 120Hz** | **`0x6ba18009` on 64G DSU**: `CC_DRAG` **`120.0 FPS`** (`0` drops, `8.348 ms` max), `NOTIF_DRAG` **`119.9`** (`0` drops, `95.8` low1), `SPOTLIGHT_PULL` **`119.9`** (`0` drops), `0x6bac40c1` `100%` (`896/896`) HW preempt | [`os/ipados-18.6.2-22G100/`](os/ipados-18.6.2-22G100/) · [`docs/PROGRESS-REPORT-IPADOS18.md`](docs/PROGRESS-REPORT-IPADOS18.md) |
 
 ---
 
-## Flagship Highlights (`desktop-common rev 46`)
+## Flagship Highlights (`desktop-common rev 52`)
 
-1. **iOS / iPadOS 27.2.1 (`24B156`) + Native 16KB XNU Backport**
-   - Full XNU `12377` native 16KB backport patch included at [`patches/xnu-12377-16k-backport.patch`](patches/xnu-12377-16k-backport.patch) with `SHARED_REGION_SIZE_ARM64` expanded to `8 GiB` for the `24B156` dyld shared cache (`DSC`).
-   - Verified `24B156` ABI targets (`iogpu-accel-24B156.json`, `legacy-display-24B156.json`, `hid-device-24B156.json`, `usb-xdci-24B156.json`, `usb-xhci-24B156.json`, `software-aes-24B156.json`), updated APFS `ObservedVolumeIds` + `B2699B82-5727-43D2-A1F3-B1E5FF359056` root matching, `owner-dataprotect=1`, ARMv8 CE SHA-256 crypto, and `512 KiB` single-command zero-copy UFS bounce reads (`128 KiB` `vroot` verification batches).
-2. **100% High-Performance Native Metal GPU Stack ([`metal2adreno`](https://github.com/VeloXNU/metal2adreno) `ABI 11`)**
-   - **DPU 9.2 UBWC 4.0 Direct Scanout + Cross-Process UBWC (`0x7104` / `0x7103`)**: `20,000+` cross-process UBWC hits (`imp=26`), dedicated lockless `0x4148` snapshot wait channel (`2 ms`), and `NT01_DPU_MDSS_UBWC` hardware decode.
-   - **GMU 4-RB FINEGRAIN Hardware Preemption (`HFI_FEATURE_PREEMPTION`)**: 4 ringbuffers with per-RB `HOST2GMU` doorbells (`1<<(2+rbIdx)`) achieving **`99.2%` (`120 / 121`)** realtime compositor wins.
-   - **A750 Descriptor Prefetch (`ABI 11`)**: `ir3` preamble prefetch barrier fixed alongside `TILE_3 + UBWC` shared 2D/PixelFormatView support and `24B156` QuartzCore quirks — yielding up to **`119.9 FPS` steady-state (`0` warm drops)** with **`0` GPU errors and `0` SMMU faults** across `11,139` swaps.
+1. **`VeloBoot` Dual-OS Mini-UEFI Picker & 64 GiB `VELOROOT` DSU (`rev 52`, `0x6bab6677`)**
+   - OS-version-agnostic `VeloDsuDiscover` scans dynamic `mVeloDisks[]` slots up to `2048` extents (`472` extents / `16,777,216` 4K blocks / `65,536 MiB` verified live in `0x6bab6677`), paired with [`tools/veloboot-dsu.sh`](tools/veloboot-dsu.sh), `QcomUfs` band isolation, and `QUL_CTRL_REBOOT (0x08)` USB reboot control.
+2. **Modular Kernel Extensions (`VeloLoop`), Anti-Bloat `VeloLog` & Biometrics (`rev 51`, `0x6ba018de`)**
+   - `VELO_LILU` + `VELO_HUB` (`modules=6`) inject `/private/var/ngpu/velo/dylibs/` runtime closures with **zero Stock `/System/` RootFS edits**, alongside offline `velolog_v1` UFS log quota management and `silead_fp` biometric hardware bring-up (`VELO_BIO`).
+3. **iOS / iPadOS 27.2.1 (`24B156`) Native 16KB XNU & `512 KiB` UFS Storage**
+   - Native 16KB XNU `12377` backport ([`patches/xnu-12377-16k-backport.patch`](patches/xnu-12377-16k-backport.patch)), `8 GiB` `SHARED_REGION_SIZE_ARM64`, ARMv8 CE SHA-256, and `512 KiB` zero-copy UFS bounce reads (`128 KiB` `vroot` verification).
+4. **100% High-Performance Native Metal GPU Stack ([`metal2adreno`](https://github.com/VeloXNU/metal2adreno) `ABI 11`)**
+   - DPU 9.2 `UBWC 4.0` direct scanout (`20,000+` cross-process UBWC hits), 4-RB `HFI_FEATURE_PREEMPTION` (`99.2%–100%` HW preempt wins), A750 Descriptor Prefetch, plus newly landed **Adreno 840 (`SM8850` / 18 MiB GMEM)** backend support in `metal2adreno`.
 
 ---
 

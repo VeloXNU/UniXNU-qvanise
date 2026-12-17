@@ -117,6 +117,25 @@ class Layout11417(fileset_layout.Layout):
         end_native_code = max(self.end('__KLD'), align(self.end('__LAST')))
         end_kept = max([end_native_code] + [end for begin, end in self.occupied
                                               if code['va'] <= begin < code['va'] + code['size']])
+        qcom_exec = next((s for s in native.segments if s['name'] == '__QCOM_EXEC'), None)
+        if qcom_exec and qcom_exec['size']:
+            cursor = align(end_native_code)
+            limit = self.roots['__DATA']['va']
+            need = align(qcom_exec['size'])
+            hole_va = None
+            for begin, end in sorted(self.occupied):
+                if end <= cursor or begin >= limit:
+                    continue
+                if align(cursor) + need <= begin:
+                    hole_va = align(cursor)
+                    break
+                cursor = max(cursor, end)
+            if hole_va is None and align(cursor) + need <= limit:
+                hole_va = align(cursor)
+            if hole_va is None:
+                raise ValueError(f'No free __TEXT_EXEC hole for __QCOM_EXEC ({need:#x} bytes)')
+            self.reserve('__QCOM_EXEC', hole_va)
+            end_kept = max(end_kept, self.end('__QCOM_EXEC'))
         if align(end_kept) > self.roots['__DATA']['va']:
             raise ValueError('Retained kext code would collide with collection data')
         self.roots.pop('__TEXT_BOOT_EXEC', None)

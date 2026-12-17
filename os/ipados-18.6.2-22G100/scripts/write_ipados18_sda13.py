@@ -11,7 +11,7 @@ import time
 
 ADB = "/Volumes/data/tools/android-sdk/platform-tools/adb"
 SERIAL = "YOUR_DEVICE_SERIAL"
-MAC = "user@mac-build-host"
+MAC = "jlw@m3-max.local"
 PARTITION_BYTES = 274877886464  # /dev/block/sda13
 MIB = 1024 * 1024
 BASE_OFFSET = 16 * 1024 * MIB  # 0x400000000 (16 GiB), strictly past iPadOS 27 (14.67 GiB)

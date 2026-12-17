@@ -8,11 +8,12 @@
 #endif
 
 static uint8_t gScratch[kDataMax];
+static bool parseRootManifest (RootLayout *layout, const char **why, uint64_t relBlock = 0ULL);
 
 // Find the partition named "userdata" in LUN 0's primary GPT (4096-byte sectors), then read the
-// manifest at its first block. Read-only. Returns false only if the GPT itself is unusable.
+// manifest at its first block (+ stockRelBlock). Read-only. Returns false only if the GPT itself is unusable.
 static bool findRootLayout (RootLayout *layout, const char **why, const uint8_t *approvedGuid = nullptr,
-                            uint64_t approvedFirst = 0, uint64_t approvedLast = 0)
+                            uint64_t approvedFirst = 0, uint64_t approvedLast = 0, uint64_t stockRelBlock = 0ULL)
 {
   gRootDiagnostic.stage = "GPT header";
   bzero (layout, sizeof (*layout));
@@ -106,10 +107,15 @@ static bool findRootLayout (RootLayout *layout, const char **why, const uint8_t 
   }
   gRootDiagnostic.first = layout->userdataFirst;
   gRootDiagnostic.last = layout->userdataLast;
+  return parseRootManifest (layout, why, stockRelBlock);
+}
+
+static bool parseRootManifest (RootLayout *layout, const char **why, uint64_t relBlock)
+{
   gRootDiagnostic.stage = "root manifest";
-  // First block of the partition: manifest if the root image was flashed, ext4 otherwise.
-  NT01_STAGE11_MARK (0x111au, layout->userdataFirst);
-  if (hostRead4k (0, layout->userdataFirst, 1, gScratch) != kIOReturnSuccess) {
+  // First block of the partition (+ relBlock): manifest if the root image was flashed, ext4 otherwise.
+  NT01_STAGE11_MARK (0x111au, layout->userdataFirst + relBlock);
+  if (hostRead4k (0, layout->userdataFirst + relBlock, 1, gScratch) != kIOReturnSuccess) {
     *why = "userdata first block read";
     return false;
   }
@@ -118,7 +124,7 @@ static bool findRootLayout (RootLayout *layout, const char **why, const uint8_t 
   layout->ext4Magic = uint32_t (gScratch[1080]) | (uint32_t (gScratch[1081]) << 8);
   layout->ext4Blocks = le32 (gScratch + 1028);
   layout->manifestStatus = 1;
-  if (layout->magic0 == 0x474e4853U && layout->magic1 == 0x544f4f52U) {        // "SHNGROOT"
+  if ((layout->magic0 == 0x4f4c4556U || layout->magic0 == 0x474e4853U) && layout->magic1 == 0x544f4f52U) { // "VELOROOT" (or legacy physical sda13)
     uint32_t version = le32 (gScratch + 8), n = le32 (gScratch + 12);
     uint64_t imageBytes = le64 (gScratch + 16);
     layout->manifestStatus = 2;

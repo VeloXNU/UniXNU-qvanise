@@ -300,18 +300,74 @@ def run_stage1_xnu_make(clean: bool) -> None:
         "KernelConfigTables.cpo_CFLAGS_ADD=-DXNU_NATIVE_AES=0 -DXNU_NATIVE_RAM_BLOCK=0",
         "startup.o_CFLAGS_ADD=-DXNU_NATIVE_TRUST_CACHE=1",
         "vfs_conf.o_CFLAGS_ADD=-DMOCKFS=0",
-        "ubc_subr.o_CFLAGS_ADD=-DXNU_NATIVE_CS_HASH_CACHE=1",
+        "ubc_subr.o_CFLAGS_ADD=-DXNU_NATIVE_CS_HASH_CACHE=1 -O2",
         "bsd_init.o_CFLAGS_ADD=-DXNU_SHENG_PMGR=1 -DXNU_VERIFIED_ROOT_PROBE=0 -DXNU_OWNER_ROOT_AUDIT=1 -DXNU_OWNER_ROOT_TRUST=1 -DXNU_ADRENO_FIRMWARE_PROBE=0 -DXNU_ADRENO_PM4_PROBE=0 -DXNU_SMMU4K_PROBE=0 -DXNU_CONSTANT_UPLOADS_PROBE=0 -DXNU_NATIVE_LEGACY_DISPLAY=1 -DXNU_NATIVE_OFFLINE_GPU=1",
-        "IOUserClient.cpo_CFLAGS_ADD=-DXNU_NATIVE_MOBILE_DISPLAY=1 -DXNU_NATIVE_LEGACY_DISPLAY=1",
+        "IOUserClient.cpo_CFLAGS_ADD=-DXNU_NATIVE_MOBILE_DISPLAY=1 -DXNU_NATIVE_LEGACY_DISPLAY=1 -O2",
         "IOKitBSDInit.cpo_CFLAGS_ADD=-DXNU_OWNER_BOOT_MANIFEST=1",
         f"kern_exec.o_CFLAGS_ADD=-DXNU_NATIVE_AIR_INIT=0 -DXNU_OWNER_CACHE_MOUNT=1 -DXNU_OWNER_CACHE_STARTUP=1 -DXNU_OWNER_BOOT_MANIFEST=1 -DXNU_OWNER_DATA_MOUNT=1 -DXNU_NATIVE_RAM_BLOCK=1 -DXNU_OWNER_CRYPTEX_FILES=0 -DXNU_OWNER_UNION_SYSTEMOS=1 -include {owner_hdr}",
         f"vm_unix.o_CFLAGS_ADD={vm_unix_types} -DXNU_OWNER_CACHE_CARRIER=0 -DXNU_OWNER_CACHE_CARRIER_WRONG_UUID=0",
         "pe_init.o_CFLAGS_ADD=-DXNU_DT_PANIC_REGION=1",
-        "zalloc.o_CFLAGS_ADD=-DXNU_ZONE_PGZ_ALIGNMENT_PROBE=0",
+        "zalloc.o_CFLAGS_ADD=-DXNU_ZONE_PGZ_ALIGNMENT_PROBE=0 -O2",
         "start.o_SFLAGS_ADD=-DXNU_NATIVE_ARCH_TIMER=1 -DXNU_QCOM_USB_DEBUG=1",
-        "copyio.o_CFLAGS_ADD=-march=armv8.1-a",
-        "pcb.o_CFLAGS_ADD=-march=armv8.1-a",
-        "platform_tests.o_CFLAGS_ADD=-march=armv8.1-a",
+        f"vm_fault.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_map.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_resident.o_CFLAGS_ADD={vm_unix_types} -O2",
+        "pmap.o_CFLAGS_ADD=-O2",
+        "sched_prim.o_CFLAGS_ADD=-O2",
+        "sched_clutch.o_CFLAGS_ADD=-O2",
+        "ipc_kmsg.o_CFLAGS_ADD=-O2",
+        "ipc_mqueue.o_CFLAGS_ADD=-O2",
+        "ipc_port.o_CFLAGS_ADD=-O2",
+        "ipc_right.o_CFLAGS_ADD=-O2",
+        "mach_msg.o_CFLAGS_ADD=-O2",
+        "sleh.o_CFLAGS_ADD=-O2",
+        "kalloc.o_CFLAGS_ADD=-O2",
+        "lck_spin.o_CFLAGS_ADD=-O2",
+        "locks_arm.o_CFLAGS_ADD=-O2",
+        "machine_routines_common.o_CFLAGS_ADD=-O2",
+        "preemption_disable.o_CFLAGS_ADD=-O2",
+        "locks.o_CFLAGS_ADD=-O2",
+        "task.o_CFLAGS_ADD=-O2",
+        "ast.o_CFLAGS_ADD=-O2",
+        "clock.o_CFLAGS_ADD=-O2",
+        "timer_call.o_CFLAGS_ADD=-O2",
+        "machine_routines.o_CFLAGS_ADD=-O2",
+        "cpu.o_CFLAGS_ADD=-O2",
+        "rtclock.o_CFLAGS_ADD=-O2",
+        "kern_event.o_CFLAGS_ADD=-O2",
+        "kern_descrip.o_CFLAGS_ADD=-O2",
+        f"kern_mman.o_CFLAGS_ADD={vm_unix_types} -O2",
+        "uipc_usrreq.o_CFLAGS_ADD=-O2",
+        "uipc_socket.o_CFLAGS_ADD=-O2",
+        "uipc_mbuf.o_CFLAGS_ADD=-O2",
+        "OSObject.cpo_CFLAGS_ADD=-O2",
+        "OSDictionary.cpo_CFLAGS_ADD=-O2",
+        "OSArray.cpo_CFLAGS_ADD=-O2",
+        "copyio.o_CFLAGS_ADD=-march=armv8.1-a -O2",
+        f"vm_object.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_kern.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_user.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_pageout.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_compressor.o_CFLAGS_ADD={vm_unix_types} -O2",
+        f"vm_compressor_pager.o_CFLAGS_ADD={vm_unix_types} -O2",
+        "pmap_data.o_CFLAGS_ADD=-O2",
+        "thread.o_CFLAGS_ADD=-O2",
+        "thread_act.o_CFLAGS_ADD=-O2",
+        "waitq.o_CFLAGS_ADD=-O2",
+        "turnstile.o_CFLAGS_ADD=-O2",
+        "ipc_object.o_CFLAGS_ADD=-O2",
+        "ipc_space.o_CFLAGS_ADD=-O2",
+        "ipc_voucher.o_CFLAGS_ADD=-O2",
+        "ipc_kobject.o_CFLAGS_ADD=-O2",
+        "vfs_subr.o_CFLAGS_ADD=-O2",
+        "vfs_syscalls.o_CFLAGS_ADD=-O2",
+        "kern_synch.o_CFLAGS_ADD=-O2",
+        "IOMemoryDescriptor.cpo_CFLAGS_ADD=-O2",
+        "IOBufferMemoryDescriptor.cpo_CFLAGS_ADD=-O2",
+        "IOWorkLoop.cpo_CFLAGS_ADD=-O2",
+        "IOCommandGate.cpo_CFLAGS_ADD=-O2",
+        "pcb.o_CFLAGS_ADD=-march=armv8.4-a",
+        "platform_tests.o_CFLAGS_ADD=-march=armv8.4-a",
         f"LD_KERNEL_ARCHIVES={ld_archives}",
         f"XNU_EXTERNAL_KERNEL_ARCHIVES={ext_deps}",
         f"OBJROOT={XNU_OBJ}",
@@ -530,6 +586,7 @@ def run_stage2_and_3() -> None:
         f"-I{KIT_SRC / 'gmu'}",
         f"-I{SRC_ROOT / 'gmu/clock'}",
         f"-I{KIT_SRC / 'gmu/clock'}",
+        f"-I{SRC_ROOT / 'gmu/firmware'}",
         f"-I{KIT_SRC / 'gmu/firmware'}",
         f"-I{KIT_SRC / 'gmu/gfx'}",
         f"-I{KIT_SRC / 'gmu/gfx/command-buffer'}",
@@ -649,7 +706,7 @@ def run_stage2_and_3() -> None:
         else:
             actual_src = cpp_src
         out_name = "NativeAdreno.o" if cpp_src.name == "NativeAdrenoService.cpp" else f"{cpp_src.stem}.o"
-        opt_lvl = "-O2" if cpp_src.name in ("NativeAdrenoSmmuService.cpp", "NativeAdrenoMemory.cpp") else "-Oz"
+        opt_lvl = "-O2"
         extra_cpp = [f"-DNATIVE_GPU_BUILD_ID=0x{adreno_trace_id}ULL"]
         if cpp_src.name == "NativeAdrenoUserClient.cpp":
             extra_cpp += ["-include", str(compat_hdr)]
@@ -806,7 +863,7 @@ public:
     nld_src = (SRC_ROOT / "drivers/GopFramebuffer/NativeLegacyDisplay.cpp") if (SRC_ROOT / "drivers/GopFramebuffer/NativeLegacyDisplay.cpp").exists() else (KIT_SRC / "drivers/GopFramebuffer/NativeLegacyDisplay.cpp")
     shutil.copy2(nld_src, nld_src_copy)
     nld_inc = [f"-I{disp_abi_dir}", f"-I{KIT_SRC / 'drivers/GopFramebuffer'}", f"-I{KIT_SRC / 'package'}", f"-I{XNU_SRC / 'osfmk'}"]
-    nld_o = compile_one(cxx_rec, nld_src_copy, disp_abi_dir / "NativeLegacyDisplay.o", nld_inc, [], env_c, opt="-Oz")
+    nld_o = compile_one(cxx_rec, nld_src_copy, disp_abi_dir / "NativeLegacyDisplay.o", nld_inc, [], env_c, opt="-O2")
     nld_raw = nld_o.read_bytes()
     nld_syms = object_symbols(nld_raw)
     nld_vt = object_vtable(nld_raw, nld_syms, "__ZTV19NativeLegacyDisplay", len(fb_slots) + 1)
@@ -846,7 +903,7 @@ public:
         "-idirafter",
         "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Kernel.framework/Versions/A/Headers",
     ]
-    hid_o = compile_one(cxx_rec, KIT_SRC / "drivers/ShengHidInput/NativeHidInput.cpp", hid_abi_dir / "NativeHidInput.o", hid_inc, ["-DNATIVE_HID_SOURCE_API=1"], env_c, opt="-Oz")
+    hid_o = compile_one(cxx_rec, ROOT / "hw/src/drivers/ShengHidInput/NativeHidInput.cpp", hid_abi_dir / "NativeHidInput.o", hid_inc, ["-DNATIVE_HID_SOURCE_API=1"], env_c, opt="-Oz")
     hid_raw = hid_o.read_bytes()
     hid_syms = object_symbols(hid_raw)
     hid_bindings = {k: int(v, 16) + hid_slide for k, v in hid_abi["bindings"].items()}
@@ -952,14 +1009,121 @@ public:
         ("SoftwareAesProbe", []),
         ("GpuPowerProbe", adreno_inc),
     ):
-        phase3b_objs.append(compile_one(cxx_rec, KIT_SRC / "package" / f"{stem}.cpp", probe_dir / f"{stem}.o", board_inc + extra, [], env_c, opt="-Oz"))
+        src_cpp = (SRC_ROOT / "package" / f"{stem}.cpp") if (SRC_ROOT / "package" / f"{stem}.cpp").exists() else (KIT_SRC / "package" / f"{stem}.cpp")
+        phase3b_objs.append(compile_one(cxx_rec, src_cpp, probe_dir / f"{stem}.o", board_inc + extra, [], env_c, opt="-O2"))
+    compat_inc = probe_dir / "compat"
+    (compat_inc / "sys").mkdir(parents=True, exist_ok=True)
+    (compat_inc / "sys/kern_control_private.h").write_text("#pragma once\n#include <sys/kern_control.h>\n")
+
+    periph_objs: list[Path] = []
     for stem, extra in (
         ("TouchProbe", []),
         ("Nt01TlmmPdc", []),
         ("ButtonProbe", ["-DNT01_BUTTONS"]),
         ("ShengSleep", ["-DNT01_SLEEP"]),
+        ("AdspProbe", ["-DNT01_MANAGED_ADSP=1"]),
+        ("BatteryProbe", []),
+        ("AudioProbe", ["-DNT01_AUDIO=1"]),
+        ("CameraProbe", []),
+        ("BluetoothProbe", []),
+        ("WifiProbe", []),
     ):
-        phase3b_objs.append(relocate_cstrings(compile_one(cxx_rec, KIT_SRC / "package" / f"{stem}.cpp", probe_dir / f"{stem}.o", board_inc, extra, env_c, opt="-Oz"), "__p3b_str"))
+        use_kit_only = stem in ("AdspProbe", "BatteryProbe", "AudioProbe", "CameraProbe", "BluetoothProbe", "WifiProbe")
+        src_p3b = (KIT_SRC / "package" / f"{stem}.cpp") if use_kit_only else (
+            (SRC_ROOT / "package" / f"{stem}.cpp") if (SRC_ROOT / "package" / f"{stem}.cpp").exists() else (KIT_SRC / "package" / f"{stem}.cpp")
+        )
+        inc_p3b = list(board_inc)
+        if stem == "TouchProbe":
+            inc_p3b = [f"-I{SRC_ROOT / 'package'}", *inc_p3b]
+        elif stem == "BluetoothProbe":
+            inc_p3b = [f"-I{KIT_SRC / 'drivers/QcaBluetooth/include'}", *inc_p3b]
+        elif stem == "WifiProbe":
+            inc_p3b = [f"-I{compat_inc}", f"-I{KIT_SRC / 'wifi'}", f"-I{KIT_SRC / 'wifi/ath12k-include'}", f"-I{XNU_SRC / 'bsd'}", *inc_p3b]
+        obj_p = compile_one(cxx_rec, src_p3b, probe_dir / f"{stem}.o", inc_p3b, extra, env_c, opt="-Oz")
+        if use_kit_only:
+            periph_objs.append(obj_p)
+        else:
+            phase3b_objs.append(relocate_cstrings(obj_p, "__p3b_str"))
+
+    # Deferred IOKit peripheral services (registered on demand by their probes)
+    for stem, inc_extra, cflags_extra in (
+        ("ShengBattery", [], []),
+        ("ShengAudioService", [], ["-DNT01_AUDIO=1"]),
+        ("Nt01CameraService", [], []),
+        ("WifiNet", [f"-I{compat_inc}", f"-I{KIT_SRC / 'wifi'}", f"-I{KIT_SRC / 'wifi/ath12k-include'}", f"-I{XNU_SRC / 'bsd'}"], []),
+    ):
+        src_def = KIT_SRC / "package" / f"{stem}.cpp"
+        def_o = compile_one(cxx_rec, src_def, probe_dir / f"{stem}.o", [*inc_extra, *board_inc], cflags_extra, env_c, opt="-Oz")
+        periph_objs.append(deferred_driver(def_o, f"{stem}.cpp"))
+
+    # Pure C peripheral transport / codec / table support modules
+    for stem in (
+        "QcomMdt",
+        "QcomQrtr",
+        "ShengQrtr",
+        "QcomSmem",
+        "QcomSmp2p",
+        "QcomGlink",
+        "QcomQmp",
+        "ShengBattmgr",
+        "ShengChargeAuth",
+        "ShengGpr",
+        "ShengAudioReach",
+        "ShengCs35l43",
+        "Nt01Aw882xx",
+        "Nt01CameraTables",
+        "MhiBoot",
+    ):
+        periph_objs.append(compile_one(c_rec, KIT_SRC / "package" / f"{stem}.c", probe_dir / f"{stem}.o", board_inc, [], env_c, opt="-Oz"))
+
+    # VFS-backed firmware readers (compiled with BSD kernel flags)
+    for stem in ("AdspFirmware", "BluetoothFirmware", "WifiFirmware"):
+        periph_objs.append(compile_one(bsd_rec, KIT_SRC / "package" / f"{stem}.c", probe_dir / f"{stem}.o", board_inc, [], env_c, opt="-Oz"))
+
+    # Prebuilt freestanding C driver objects for QcaBluetooth and Ath12kWifi
+    board_prebuilt = KIMI_TREE / "build/native-legacy-display/board"
+    for sub in ("qca-bluetooth", "ath12k-wifi"):
+        sub_objs = sorted((board_prebuilt / sub).glob("*.o"))
+        if not sub_objs:
+            raise SystemExit(f"Missing prebuilt objects in {board_prebuilt / sub}")
+        periph_objs.extend(sub_objs)
+
+    # Relocate peripheral driver __TEXT,__text into __QCOM_EXEC,__text so native __TEXT_EXEC never overlaps retained KEXTs
+    periph_merged = probe_dir / "periph_qcom_exec.o"
+    subprocess.run(
+        [
+            "xcrun",
+            "ld",
+            "-r",
+            "-arch",
+            "arm64e",
+            "-rename_section",
+            "__TEXT",
+            "__text",
+            "__QCOM_EXEC",
+            "__text",
+            "-rename_section",
+            "__TEXT",
+            "__cstring",
+            "__DATA",
+            "__p3b_str",
+            "-rename_section",
+            "__TEXT",
+            "__const",
+            "__DATA",
+            "__p3b_tconst",
+            "-rename_section",
+            "__DATA",
+            "__const",
+            "__DATA",
+            "__p3b_dconst",
+            "-o",
+            str(periph_merged),
+            *[str(o) for o in periph_objs],
+        ],
+        check=True,
+    )
+    phase3b_objs.append(periph_merged)
 
     fw_bin = (KIT_SRC / "firmware/novatek/novatek_nt01_ts_fw.bin").read_bytes()
     nvt_fw_c = probe_dir / "NvtFirmware.c"
@@ -971,7 +1135,7 @@ public:
     phase3b_objs.append(compile_one(c_rec, nvt_fw_c, probe_dir / "NvtFirmware.o", board_inc, [], env_c, opt="-Oz"))
     phase3b_objs.append(compile_one(c_rec, KIMI_CORE / "drivers/QcomGeniSpi/GeniSpi.c", probe_dir / "GeniSpi.o", board_inc, [], env_c, opt="-Oz"))
     phase3b_objs.append(compile_one(c_rec, KIT_SRC / "drivers/ShengNovatekTouch/NvtProtocol.c", probe_dir / "NvtProtocol.o", board_inc, [], env_c, opt="-Oz"))
-    phase3b_objs.append(compile_one(cxx_rec, KIT_SRC / "drivers/ShengNovatekTouch/Nt01NvtContact.cpp", probe_dir / "Nt01NvtContact.o", board_inc, [], env_c, opt="-Oz"))
+    phase3b_objs.append(compile_one(cxx_rec, KIT_SRC / "drivers/ShengNovatekTouch/Nt01NvtContact.cpp", probe_dir / "Nt01NvtContact.o", board_inc, [], env_c, opt="-O2"))
     phase3b_objs.append(compile_one(c_rec, KIT_SRC / "package/QcomRpmh.c", probe_dir / "QcomRpmh.o", board_inc, [], env_c, opt="-Oz"))
     phase3b_objs.append(compile_one(c_rec, KIT_SRC / "package/GeniI2c.c", probe_dir / "GeniI2c.o", board_inc, [], env_c, opt="-Oz"))
 
@@ -981,12 +1145,6 @@ public:
         "#include <stddef.h>\n"
         "#include <stdint.h>\n"
         "#define WEAK_DEFAULT __attribute__((weak, visibility(\"hidden\")))\n"
-        "WEAK_DEFAULT void sheng_wifi_probe(void) {}\n"
-        "WEAK_DEFAULT void sheng_adsp_probe(void) {}\n"
-        "WEAK_DEFAULT void sheng_battery_probe(void) {}\n"
-        "WEAK_DEFAULT void sheng_audio_probe(void) {}\n"
-        "WEAK_DEFAULT void nt01_camera_probe(void) {}\n"
-        "WEAK_DEFAULT void sheng_bluetooth_probe(void) {}\n"
         "WEAK_DEFAULT void sheng_keyboard_probe(void) {}\n"
         "WEAK_DEFAULT void sheng_thermal_level_probe(void) {}\n"
         "WEAK_DEFAULT void sheng_thermal_probe(void) {}\n"
@@ -995,7 +1153,6 @@ public:
         "WEAK_DEFAULT void sheng_pmgr_run(void) {}\n"
         "WEAK_DEFAULT void native_offline_gpu_publish(void) {}\n"
         "WEAK_DEFAULT void native_mobile_display_provider_probe(void) {}\n"
-        "WEAK_DEFAULT int nt01_sensor_snapshot(unsigned a, unsigned *b, uint32_t c[3], uint64_t *d) { (void)a; (void)b; (void)c; (void)d; return 0; }\n"
         "WEAK_DEFAULT void nt01_time_attach(volatile uint32_t *dst, uint32_t tag) { (void)dst; (void)tag; }\n"
         "WEAK_DEFAULT void *nt01_amx_task = NULL;\n"
         "WEAK_DEFAULT void *nt01_ipi_stats_ptr = NULL;\n"
@@ -1003,6 +1160,15 @@ public:
         "WEAK_DEFAULT void *nt01_tcall_stats_ptr = NULL;\n"
         "WEAK_DEFAULT bool sm8550_apps_smmu_lock(void) { return true; }\n"
         "WEAK_DEFAULT void sm8550_apps_smmu_unlock(void) {}\n"
+        "WEAK_DEFAULT void __ubsan_handle_add_overflow_minimal(void) {}\n"
+        "WEAK_DEFAULT void qcom_dwc3_vbus(int on) { (void)on; }\n"
+        "WEAK_DEFAULT uint32_t qcom_ucsi_start(uint8_t *out) { (void)out; return 0; }\n"
+        "WEAK_DEFAULT uint32_t qcom_ucsi_receive(const uint8_t *in, uint32_t len, uint8_t *out) { (void)in; (void)len; (void)out; return 0; }\n"
+        "WEAK_DEFAULT uint32_t qcom_ucsi_tick(uint8_t *out) { (void)out; return 0; }\n"
+        "WEAK_DEFAULT bool qcom_ucsi_polling(void) { return false; }\n"
+        "WEAK_DEFAULT uint32_t qcom_ucsi_request_data_host(uint8_t *out) { (void)out; return 0; }\n"
+        "WEAK_DEFAULT int qcom_ucsi_data_host(void) { return -95; }\n"
+        "WEAK_DEFAULT bool qcom_ucsi_connection(uint32_t *g, uint32_t *s) { (void)g; (void)s; return false; }\n"
     )
     phase3b_objs.append(compile_one(c_rec, weak_p3b_c, probe_dir / "Phase3bWeakDefaults.o", [], [], env_c, opt="-Oz"))
     lib_display = archive(DRV_BUILD / "libPhase3bDisplayHidAes.a", phase3b_objs, env_ar)
@@ -1226,6 +1392,7 @@ public:
         f"-Wl,-force_load,{lib_storage}",
         f"-Wl,-force_load,{lib_qud}",
         f"-Wl,-force_load,{lib_qul}",
+        "-Wl,-segprot,__QCOM_EXEC,r-x,r-x",
     ]
     cmd = (
         flags[:-1]

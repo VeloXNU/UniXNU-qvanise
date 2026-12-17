@@ -33,10 +33,22 @@ extern const struct vr_crypto vr_xnu_crypto;
 #include "CompletionWait.h"
 #include "QcomUfs.h"
 #include "QcomUfsInternal.h"
+extern "C" void velo_fb_progress_set(uint32_t permille);
 #include "QcomUfsPlatform.h"
 #include "RootDiagnostics.h"
 #include "TransferPoll.h"
 #include "UfsTransportLayout.h"
+#include "VeloDsuExtent.h"
+
+#define VELO_DSU_ENABLED 1
+static VeloDsu::Disk *gVeloDsu = nullptr;
+static VeloDsu::Disk *gVeloDsuTarget = nullptr;
+static bool gVeloDsuSeeding = false;
+
+static bool veloDsuTranslate(uint64_t virtLba, uint32_t blocks, uint64_t *physLbaOut, uint32_t *chunkOut)
+{
+  return gVeloDsu ? gVeloDsu->translate(virtLba, blocks, physLbaOut, chunkOut) : false;
+}
 
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys, vm_size_t size);
 extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *)
@@ -732,6 +744,7 @@ static bool hostBringUp(const char **why, bool observationOnly = false)
     if (lunStatus == kIOReturnSuccess) {
       gHost.ready = true;
       if (!observationOnly) hostEnableInterrupt();
+      velo_fb_progress_set(480U);
       return true;
     }
     if (gHost.poisoned) break;
@@ -1089,9 +1102,464 @@ uint32_t readBe32(const uint8_t *at) { return getBe32(at); }
 uint64_t dmaPhys(void) { return gHost.phys; }
 uint32_t dmaSize(void) { return gHost.dmaBytes; }
 
+static uint32_t gVeloDsuBase4k = 0U;
+static uint32_t gVeloDsuEnd4k  = 0U;
+
+struct VeloSeedCheckpoint {
+  uint64_t magic;       // 0x324445534F4C4556ULL "VELOSED2"
+  uint64_t srcFirst;
+  uint64_t imgBlocks;
+  uint64_t doneBlocks;
+  uint64_t dsuBlocks;
+  uint8_t  pad[4096 - 40];
+};
+static_assert(sizeof(VeloSeedCheckpoint) == 4096, "checkpoint size");
+
+static inline uint32_t seedLe32(const uint8_t *p) {
+  return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+static inline uint64_t seedLe64(const uint8_t *p) {
+  return uint64_t(seedLe32(p)) | (uint64_t(seedLe32(p + 4)) << 32);
+}
+static inline void seedPut32(uint8_t *p, uint32_t v) {
+  p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); p[2] = uint8_t(v >> 16); p[3] = uint8_t(v >> 24);
+}
+static inline void seedPut64(uint8_t *p, uint64_t v) {
+  seedPut32(p, uint32_t(v)); seedPut32(p + 4, uint32_t(v >> 32));
+}
+
+// Fast 8-slot 1MiB zero-copy pipelined copy from srcLayout -> 64GiB DSU.
+// Compacts out any leading gap (> 1 MiB) and writes a clean VELOROOT v2 header on completion.
+static bool veloDsuRunSeed(const RootLayout *srcLayout, uint64_t startTicks)
+{
+  const uint64_t effEnd = (QcomUfsInternal::gVeloDsuEnd4k > 0U && static_cast<uint64_t>(QcomUfsInternal::gVeloDsuEnd4k) <= gVeloDsu->totalBlocks4k)
+                          ? static_cast<uint64_t>(QcomUfsInternal::gVeloDsuEnd4k)
+                          : gVeloDsu->totalBlocks4k;
+
+  uint8_t *srcHdr = static_cast<uint8_t *>(IOMalloc(4096));
+  uint8_t *dstHdr = static_cast<uint8_t *>(IOMalloc(4096));
+  if (!srcHdr || !dstHdr) {
+    if (srcHdr) IOFree(srcHdr, 4096);
+    if (dstHdr) IOFree(dstHdr, 4096);
+    return false;
+  }
+  if (hostRead4k(0, srcLayout->userdataFirst, 1, srcHdr) != kIOReturnSuccess) {
+    IOFree(srcHdr, 4096);
+    IOFree(dstHdr, 4096);
+    return false;
+  }
+  const uint32_t sMagic0 = seedLe32(srcHdr), sMagic1 = seedLe32(srcHdr + 4);
+  const uint32_t sVer = seedLe32(srcHdr + 8), sCount = seedLe32(srcHdr + 12);
+  if ((sMagic0 != 0x4f4c4556U && sMagic0 != 0x474e4853U) || sMagic1 != 0x544f4f52U ||
+      sVer != 2U || sCount == 0U || sCount > 8U) {
+    IOLog("VELO_DSU_SEED: unsupported source root header (m=0x%x/0x%x v=%u n=%u)\n", sMagic0, sMagic1, sVer, sCount);
+    IOFree(srcHdr, 4096);
+    IOFree(dstHdr, 4096);
+    return false;
+  }
+
+  struct SeedCopyRun { uint64_t src4k; uint64_t dst4k; uint64_t blks; uint64_t cumEnd; };
+  SeedCopyRun runs[8] = {};
+  bzero(dstHdr, 4096);
+  memcpy(dstHdr, "VELOROOT", 8);
+  seedPut32(dstHdr + 8, 2U);
+  seedPut32(dstHdr + 12, sCount);
+
+  uint64_t dstCursor = 1048576ULL; // Compact start at 1 MiB (eliminating 32 GiB legacy gap)
+  uint64_t totalCopyBlocks = 0;
+  for (uint32_t i = 0; i < sCount; ++i) {
+    const uint8_t *se = srcHdr + 24 + 128 * i;
+    uint8_t *de = dstHdr + 24 + 128 * i;
+    const uint64_t sOff = seedLe64(se + 32);
+    const uint64_t sz   = seedLe64(se + 40);
+    const uint32_t bs   = seedLe32(se + 48);
+    const uint32_t fl   = seedLe32(se + 52);
+    if ((sOff & 4095ULL) || sz == 0ULL) {
+      IOFree(srcHdr, 4096);
+      IOFree(dstHdr, 4096);
+      return false;
+    }
+    memcpy(de, se, 128);
+    seedPut64(de + 32, dstCursor);
+    seedPut64(de + 40, sz);
+    seedPut32(de + 48, bs);
+    seedPut32(de + 52, fl);
+    const uint64_t blks = (sz + 4095ULL) >> 12;
+    runs[i].src4k = sOff >> 12;
+    runs[i].dst4k = dstCursor >> 12;
+    runs[i].blks  = blks;
+    totalCopyBlocks += blks;
+    runs[i].cumEnd = totalCopyBlocks;
+    dstCursor = (dstCursor + sz + 0xFFFFFULL) & ~0xFFFFFULL;
+  }
+  seedPut64(dstHdr + 16, dstCursor);
+  {
+    SHA256_CTX ctx;
+    SHA256_Init(&ctx);
+    SHA256_Update(&ctx, dstHdr, 4064);
+    SHA256_Final(dstHdr + 4064, &ctx);
+  }
+  IOFree(srcHdr, 4096);
+
+  const uint64_t compactImgBlocks = (dstCursor + 4095ULL) >> 12;
+  if (compactImgBlocks > effEnd - 1ULL) {
+    IOLog("VELO_DSU_SEED: DSU band too small (%llu < %llu blocks)\n",
+          (unsigned long long)effEnd, (unsigned long long)compactImgBlocks);
+    IOFree(dstHdr, 4096);
+    return false;
+  }
+
+  const uint64_t ckptLba = VeloDsu::kVirtBaseLba + effEnd - 1ULL;
+  VeloSeedCheckpoint *ckpt = static_cast<VeloSeedCheckpoint *>(IOMalloc(4096));
+  if (!ckpt) { IOFree(dstHdr, 4096); return false; }
+  bzero(ckpt, 4096);
+  uint64_t done = 0;
+  if (hostRead4k(0, ckptLba, 1, ckpt) == kIOReturnSuccess &&
+      ckpt->magic == 0x324445534F4C4556ULL &&
+      ckpt->srcFirst == srcLayout->userdataFirst &&
+      ckpt->imgBlocks == totalCopyBlocks &&
+      ckpt->dsuBlocks == effEnd &&
+      ckpt->doneBlocks <= totalCopyBlocks) {
+    done = ckpt->doneBlocks;
+  }
+  if (done == totalCopyBlocks) {
+    (void)hostWrite4k(0, VeloDsu::kVirtBaseLba, 1, dstHdr, true);
+    IOLog("VELO_DSU_SEED: already complete (%llu copied / %llu compact blocks, %llu MiB)\n",
+          (unsigned long long)totalCopyBlocks, (unsigned long long)compactImgBlocks, (unsigned long long)(dstCursor >> 20));
+    IOFree(ckpt, 4096);
+    IOFree(dstHdr, 4096);
+    return true;
+  }
+
+  IOLog("VELO_DSU_SEED: compact start/resume at %llu / %llu blocks (out=%llu MiB)\n",
+        (unsigned long long)done, (unsigned long long)totalCopyBlocks, (unsigned long long)(dstCursor >> 20));
+
+  constexpr unsigned kMaxBatch = 8;
+  constexpr uint32_t kBufBlocks = kXferMax / 4096U;  // 256 blocks = 1 MiB per slot
+  const unsigned usableSlots = (gSlotCount > 1) ? (gSlotCount - 1) : 1;
+  unsigned batchCap = (usableSlots < kMaxBatch) ? usableSlots : kMaxBatch;
+
+  IOBufferMemoryDescriptor *descs[kMaxBatch] = {};
+  uint8_t *bufs[kMaxBatch] = {};
+  unsigned activeBufs = 0;
+  const bool prevZeroCopy = gZeroCopy;
+  gZeroCopy = true;
+  for (unsigned s = 0; s < batchCap; ++s) {
+    descs[s] = IOBufferMemoryDescriptor::inTaskWithOptions(
+        kernel_task,
+        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+        kXferMax, 4096);
+    if (!descs[s]) break;
+    uint8_t *va = static_cast<uint8_t *>(descs[s]->getBytesNoCopy());
+    UfsPrd testPrd[kMaxPrds];
+    if (!va || hostBuildPrds(va, kXferMax, testPrd) == 0) {
+      descs[s]->release();
+      descs[s] = nullptr;
+      break;
+    }
+    bufs[s] = va;
+    ++activeBufs;
+  }
+
+  if (activeBufs == 0) {
+    gZeroCopy = prevZeroCopy;
+    IOLog("VELO_DSU_SEED: failed to allocate zero-copy DMA buffer\n");
+    IOFree(ckpt, 4096);
+    IOFree(dstHdr, 4096);
+    return false;
+  }
+
+  gVeloDsuSeeding = true;
+  bool seedOk = true;
+  bool timedOutBudget = false;
+  const uint64_t t0 = mach_absolute_time();
+  uint64_t nextCkpt = done + 65536ULL;  // checkpoint every 256 MiB
+
+  auto saveCkpt = [&](uint64_t d) {
+    ckpt->magic = 0x324445534F4C4556ULL;
+    ckpt->srcFirst = srcLayout->userdataFirst;
+    ckpt->imgBlocks = totalCopyBlocks;
+    ckpt->doneBlocks = d;
+    ckpt->dsuBlocks = effEnd;
+    (void)hostWrite4k(0, ckptLba, 1, ckpt, true);
+  };
+
+  while (done < totalCopyBlocks && seedOk) {
+    const uint64_t elapsedMs = (mach_absolute_time() - startTicks) / 24000ULL;
+    if (elapsedMs >= 25000ULL) {  // keep ~20s margin before 45s Guard WDT_BITE_MS
+      saveCkpt(done);
+      timedOutBudget = true;
+      break;
+    }
+
+    unsigned n = 0;
+    uint32_t blks[kMaxBatch] = {};
+    uint64_t srcLbas[kMaxBatch] = {};
+    uint64_t dstPhys[kMaxBatch] = {};
+    uint64_t dstVirt[kMaxBatch] = {};
+    for (unsigned s = 0; s < activeBufs && done < totalCopyBlocks; ++s) {
+      uint32_t ri = 0;
+      while (ri < sCount && done >= runs[ri].cumEnd) ++ri;
+      if (ri >= sCount) break;
+      const uint64_t prevCum = (ri == 0) ? 0ULL : runs[ri - 1].cumEnd;
+      const uint64_t inRun   = done - prevCum;
+      const uint64_t leftRun = runs[ri].blks - inRun;
+      const uint32_t ask = (leftRun > kBufBlocks) ? kBufBlocks : static_cast<uint32_t>(leftRun);
+      uint64_t pLba = 0;
+      uint32_t chunk = 0;
+      const uint64_t dVirt = VeloDsu::kVirtBaseLba + runs[ri].dst4k + inRun;
+      if (!veloDsuTranslate(dVirt, ask, &pLba, &chunk)) {
+        seedOk = false;
+        break;
+      }
+      srcLbas[s] = srcLayout->userdataFirst + runs[ri].src4k + inRun;
+      dstVirt[s] = dVirt;
+      dstPhys[s] = pLba;
+      blks[s] = chunk;
+      done += chunk;
+      ++n;
+    }
+    if (!seedOk || n == 0) break;
+
+    UfsSlot slots[kMaxBatch];
+    bool pooled[kMaxBatch] = {};
+    uint64_t dl[kMaxBatch] = {};
+    bool batchFallback = false;
+    unsigned issued = 0;
+    for (; issued < n; ++issued) {
+      slots[issued] = hostSlotTake(&pooled[issued]);
+      UfsPrd prd[kMaxPrds];
+      const uint32_t bytes = blks[issued] * 4096U;
+      const unsigned prds = hostBuildPrds(bufs[issued], bytes, prd);
+      const uint64_t lba = srcLbas[issued];
+      const uint8_t cdb[10] = {0x28, 0, uint8_t(lba >> 24), uint8_t(lba >> 16), uint8_t(lba >> 8), uint8_t(lba),
+                               0, uint8_t(blks[issued] >> 8), uint8_t(blks[issued]), 0};
+      uint32_t dummyScsi = 0;
+      if (!prds || hostScsiIssue(slots[issued], 0, cdb, 10, 2, bytes, 2000000, &dl[issued], &dummyScsi, prd, prds, bufs[issued]) != kIOReturnSuccess) {
+        hostSlotGive(slots[issued], pooled[issued]);
+        batchFallback = true;
+        break;
+      }
+    }
+    for (unsigned s = 0; s < issued; ++s) {
+      uint32_t scsi = 0;
+      const IOReturn st = hostScsiAwait(slots[s], 0, blks[s] * 4096U, dl[s], &scsi, bufs[s], 2);
+      hostSlotGive(slots[s], pooled[s]);
+      if (st != kIOReturnSuccess) batchFallback = true;
+    }
+    if (batchFallback) {
+      for (unsigned s = 0; s < n; ++s) {
+        if (hostRead4k(0, srcLbas[s], blks[s], bufs[s]) != kIOReturnSuccess) {
+          seedOk = false;
+          break;
+        }
+      }
+      if (!seedOk) break;
+    }
+
+    batchFallback = false;
+    issued = 0;
+    for (; issued < n; ++issued) {
+      slots[issued] = hostSlotTake(&pooled[issued]);
+      UfsPrd prd[kMaxPrds];
+      const uint32_t bytes = blks[issued] * 4096U;
+      const unsigned prds = hostBuildPrds(bufs[issued], bytes, prd);
+      const uint64_t lba = dstPhys[issued];
+      const uint8_t cdb[10] = {0x2a, 0, uint8_t(lba >> 24), uint8_t(lba >> 16), uint8_t(lba >> 8), uint8_t(lba),
+                               0, uint8_t(blks[issued] >> 8), uint8_t(blks[issued]), 0};
+      uint32_t dummyScsi = 0;
+      if (!prds || hostScsiIssue(slots[issued], 0, cdb, 10, 1, bytes, 2000000, &dl[issued], &dummyScsi, prd, prds, bufs[issued]) != kIOReturnSuccess) {
+        hostSlotGive(slots[issued], pooled[issued]);
+        batchFallback = true;
+        break;
+      }
+    }
+    for (unsigned s = 0; s < issued; ++s) {
+      uint32_t scsi = 0;
+      const IOReturn st = hostScsiAwait(slots[s], 0, blks[s] * 4096U, dl[s], &scsi, bufs[s], 1);
+      hostSlotGive(slots[s], pooled[s]);
+      if (st != kIOReturnSuccess) batchFallback = true;
+    }
+    if (batchFallback) {
+      for (unsigned s = 0; s < n; ++s) {
+        if (hostWrite4k(0, dstVirt[s], blks[s], bufs[s], false) != kIOReturnSuccess) {
+          seedOk = false;
+          break;
+        }
+      }
+    }
+
+    if (done >= nextCkpt) {
+      saveCkpt(done);
+      nextCkpt = done + 65536ULL;
+    }
+  }
+
+  if (seedOk && !timedOutBudget && done == totalCopyBlocks) {
+    if (hostWrite4k(0, VeloDsu::kVirtBaseLba, 1, dstHdr, true) != kIOReturnSuccess) {
+      seedOk = false;
+    } else {
+      saveCkpt(done);
+    }
+  }
+  gVeloDsuSeeding = false;
+  gZeroCopy = prevZeroCopy;
+  for (unsigned s = 0; s < kMaxBatch; ++s) {
+    if (descs[s]) descs[s]->release();
+  }
+  IOFree(ckpt, 4096);
+  IOFree(dstHdr, 4096);
+
+  const uint64_t ms = (mach_absolute_time() - t0) / 24000ULL;
+  IOLog("VELO_DSU_SEED: %s done=%llu/%llu blocks (%llu MiB compact=%llu MiB) in %llu ms (slots=%u)\n",
+        (seedOk && !timedOutBudget) ? "COMPLETE" : (timedOutBudget ? "PAUSED_BUDGET" : "FAILED"),
+        (unsigned long long)done, (unsigned long long)totalCopyBlocks,
+        (unsigned long long)((done * 4096ULL) >> 20), (unsigned long long)(dstCursor >> 20),
+        (unsigned long long)ms, activeBufs);
+  return seedOk && !timedOutBudget && (done == totalCopyBlocks);
+}
+
+static void resolveDsuSlotAndPart(const char *arg, char slotOut[32], char partOut[32])
+{
+  const char *colon = arg ? strchr(arg, ':') : nullptr;
+  if (colon && colon > arg && (colon - arg) < 32) {
+    size_t sl = static_cast<size_t>(colon - arg);
+    memcpy(slotOut, arg, sl);
+    slotOut[sl] = '\0';
+    strlcpy(partOut, colon + 1, 32);
+  } else if (arg && strcmp(arg, "system_gsi") == 0) {
+    strlcpy(slotOut, "dsu", 32);
+    strlcpy(partOut, "system_gsi", 32);
+  } else if (arg && strcmp(arg, "userdata_gsi") == 0) {
+    strlcpy(slotOut, "dsu", 32);
+    strlcpy(partOut, "userdata_gsi", 32);
+  } else {
+    strlcpy(slotOut, (arg && arg[0]) ? arg : "dsu", 32);
+    strlcpy(partOut, "userdata_gsi", 32);
+  }
+}
+
 bool loadRootLayout(RootLayout *layout, const char **why, const uint8_t *approvedGuid,
                     uint64_t approvedFirst, uint64_t approvedLast)
 {
+  const uint64_t layoutStart = mach_absolute_time();
+  unsigned veloDsu = 0, veloDsuSeed = 0;
+  uint32_t veloBase4k = 0U, veloEnd4k = 0U;
+  PE_parse_boot_argn("velo-dsu", &veloDsu, sizeof(veloDsu));
+  PE_parse_boot_argn("velo-dsu-seed", &veloDsuSeed, sizeof(veloDsuSeed));
+  PE_parse_boot_argn("velo_base4k", &veloBase4k, sizeof(veloBase4k));
+  PE_parse_boot_argn("velo_end4k", &veloEnd4k, sizeof(veloEnd4k));
+  gVeloDsuBase4k = veloBase4k;
+  gVeloDsuEnd4k  = veloEnd4k;
+  if (veloDsu != 0) {
+    if (!gVeloDsu) {
+      gVeloDsu = static_cast<VeloDsu::Disk *>(IOMalloc(sizeof(VeloDsu::Disk)));
+      if (gVeloDsu) gVeloDsu->reset();
+    }
+    uint8_t *lpBuf = static_cast<uint8_t *>(IOMalloc(262144));
+    VeloDsu::F2fsReader *f2fs = static_cast<VeloDsu::F2fsReader *>(IOMalloc(sizeof(VeloDsu::F2fsReader)));
+    if (gVeloDsu && lpBuf && f2fs) {
+      auto rawRead = [](uint64_t lba, uint8_t *dst) -> bool {
+        return hostRead4k(0, lba, 1, dst) == kIOReturnSuccess;
+      };
+      char candidates[9][32];
+      uint32_t slotCount = 0;
+      char reqSlot[32] = {};
+      char reqPart[32] = {};
+      bool hasReqSlot = PE_parse_boot_argn("velo_dsu", reqSlot, sizeof(reqSlot)) && reqSlot[0] != 0;
+      bool hasReqPart = PE_parse_boot_argn("velo_dsu_part", reqPart, sizeof(reqPart)) && reqPart[0] != 0;
+      if (hasReqSlot) {
+        memcpy(candidates[slotCount++], reqSlot, 32);
+      }
+      char slotNames[8][32];
+      uint32_t scannedCount = VeloDsu::listDsuSlots(rawRead, f2fs, slotNames, 8u);
+      for (uint32_t si = 0; si < scannedCount && slotCount < 9u; ++si) {
+        bool dup = false;
+        for (uint32_t j = 0; j < slotCount; ++j) {
+          if (strcmp(candidates[j], slotNames[si]) == 0) { dup = true; break; }
+        }
+        if (!dup) memcpy(candidates[slotCount++], slotNames[si], 32);
+      }
+      if (slotCount == 0u) {
+        memcpy(candidates[0], "dsu", 4u);
+        slotCount = 1u;
+      }
+      IOLog("VELO_DSU: scanning %u DSU slot(s) under /metadata/gsi/dsu/\n", slotCount);
+      bool activated = false;
+      for (uint32_t si = 0; si < slotCount && !activated; ++si) {
+        char slotBuf[32], partBuf[32];
+        resolveDsuSlotAndPart(candidates[si], slotBuf, partBuf);
+        if (hasReqPart) strlcpy(partBuf, reqPart, sizeof(partBuf));
+        const char *slotName = slotBuf;
+        uint32_t lpSize = 0, failStage = 0;
+        uint64_t failDetail = 0;
+        const bool ok = VeloDsu::discover(rawRead, slotName, partBuf, gVeloDsu, f2fs, lpBuf, 262144, &lpSize, &failStage, &failDetail);
+        if (!ok) {
+          IOLog("VELO_DSU: skip slot=%s part=%s stage=%u detail=0x%llx lpSize=%u\n",
+                slotName, partBuf, failStage, (unsigned long long)failDetail, lpSize);
+          continue;
+        }
+        IOLog("VELO_DSU: discovered slot=%s part=%s lp_bytes=%u extents=%u blocks=%llu (%llu MiB) meta=%llu ud=%llu..%llu\n",
+              slotName, partBuf, lpSize, gVeloDsu->extentCount, (unsigned long long)gVeloDsu->totalBlocks4k,
+              (unsigned long long)((gVeloDsu->totalBlocks4k * 4096ULL) >> 20),
+              (unsigned long long)gVeloDsu->metadataFirst,
+              (unsigned long long)gVeloDsu->userdataFirst, (unsigned long long)gVeloDsu->userdataLast);
+        for (uint32_t ei = 0; ei < gVeloDsu->extentCount && ei < 16u; ++ei) {
+          IOLog("VELO_DSU:   ext[%u] log=%llu phys=%llu count=%llu (%llu MiB)\n",
+                ei, (unsigned long long)gVeloDsu->extents[ei].logical4k,
+                (unsigned long long)gVeloDsu->extents[ei].physical4k,
+                (unsigned long long)gVeloDsu->extents[ei].count4k,
+                (unsigned long long)((gVeloDsu->extents[ei].count4k * 4096ULL) >> 20));
+        }
+
+        // Optional one-shot on-device data seed: pipelined 8x1MiB zero-copy DMA with Guard-safe budget & checkpoint.
+        bool seedComplete = true;
+        if (veloDsuSeed == 1) {
+          seedComplete = false;
+          RootLayout *srcLayout = static_cast<RootLayout *>(IOMalloc(sizeof(RootLayout)));
+          if (srcLayout && findRootLayout(srcLayout, why, approvedGuid, approvedFirst, approvedLast) &&
+              srcLayout->manifestStatus == 0) {
+            seedComplete = veloDsuRunSeed(srcLayout, layoutStart);
+          }
+          if (srcLayout) IOFree(srcLayout, sizeof(RootLayout));
+        }
+
+        // Strict filter: only accept DSU if seed is complete and block base4k has a valid iOS root manifest!
+        if (seedComplete) {
+          const uint64_t effEnd = (veloEnd4k > 0U && static_cast<uint64_t>(veloEnd4k) <= gVeloDsu->totalBlocks4k)
+                                  ? static_cast<uint64_t>(veloEnd4k)
+                                  : gVeloDsu->totalBlocks4k;
+          if (static_cast<uint64_t>(veloBase4k) < effEnd) {
+            bzero(layout, sizeof(*layout));
+            layout->userdataFirst = VeloDsu::kVirtBaseLba + static_cast<uint64_t>(veloBase4k);
+            layout->userdataLast  = VeloDsu::kVirtBaseLba + effEnd - 1ULL;
+            gRootDiagnostic.first = layout->userdataFirst;
+            gRootDiagnostic.last  = layout->userdataLast;
+            if (parseRootManifest(layout, why) && layout->manifestStatus == 0 && layout->magic0 == 0x4f4c4556U) {
+              IOLog("VELO_DSU: ACTIVE! booting iOS from DSU slot=%s (virt=0x%llx..0x%llx, base4k=%u end4k=%llu, extents=%u, image=%llu MiB, windows=%u, objects=%u)\n",
+                    slotName, (unsigned long long)layout->userdataFirst, (unsigned long long)layout->userdataLast,
+                    veloBase4k, (unsigned long long)effEnd,
+                    gVeloDsu->extentCount, (unsigned long long)(layout->imageBytes >> 20),
+                    layout->windows, layout->objects);
+              velo_fb_progress_set(620U);
+              activated = true;
+              break;
+            }
+            IOLog("VELO_DSU: filtered out slot=%s (not a valid VeloBoot/iOS image: status=%u magic=0x%08x/0x%08x)\n",
+                  slotName, layout->manifestStatus, layout->magic0, layout->magic1);
+          }
+        }
+        gVeloDsu->active = false;
+      }
+      IOFree(f2fs, sizeof(VeloDsu::F2fsReader));
+      IOFree(lpBuf, 262144);
+      if (activated) return true;
+      IOLog("VELO_DSU: no valid iOS DSU found across %u candidate(s), falling back\n", slotCount);
+    } else {
+      if (f2fs) IOFree(f2fs, sizeof(VeloDsu::F2fsReader));
+      if (lpBuf) IOFree(lpBuf, 262144);
+    }
+  }
   return findRootLayout(layout, why, approvedGuid, approvedFirst, approvedLast);
 }
 
@@ -1465,6 +1933,368 @@ unsigned native_ufs_store_gpt_check(void)
   static uint8_t entries[4096 * 4];
   if (blocks > 4 || hostRead4k(0, gStoreGeometry.entriesLba, blocks, entries) != kIOReturnSuccess) return 4;
   return rootCrc32(entries, gStoreGeometry.entryCount * 128) == gStoreGeometry.entriesCrc ? 0 : 5;
+}
+
+static uint64_t gDsuTailBase4k = 0;
+static uint64_t gDsuTailMax4k  = 0;
+
+int native_ufs_dsu_tail_info(uint64_t *total4kOut, uint64_t *gptBase4kOut, uint64_t *maxTail4kOut)
+{
+  if (!gVeloDsu || !gVeloDsu->active || !gHost.ready || !gStoreGeometry.valid) return -1;
+  const uint64_t imgBlocks = (gStoreGeometry.imageBytes + 4095ULL) / 4096ULL;
+  const uint64_t base4k = (imgBlocks + 511ULL) & ~511ULL;
+  const uint64_t effEnd = (QcomUfsInternal::gVeloDsuEnd4k > 0U && static_cast<uint64_t>(QcomUfsInternal::gVeloDsuEnd4k) <= gVeloDsu->totalBlocks4k)
+                          ? static_cast<uint64_t>(QcomUfsInternal::gVeloDsuEnd4k)
+                          : gVeloDsu->totalBlocks4k;
+  const uint64_t topStore = gStoreRegionBlocks ? gStoreRegionBlocks : 1048576ULL;
+  const uint64_t reservePlusStore = reserveBlocks() + topStore + 262144ULL;
+  if (effEnd <= base4k + reservePlusStore) return -2;
+  const uint64_t avail = effEnd - base4k - reservePlusStore;
+  gDsuTailBase4k = base4k;
+  gDsuTailMax4k  = avail < 524288ULL ? avail : 524288ULL;
+  if (!hostDsuTailOpen(VeloDsu::kVirtBaseLba + gDsuTailBase4k, gDsuTailMax4k)) return -3;
+  if (total4kOut)   *total4kOut   = gVeloDsu->totalBlocks4k;
+  if (gptBase4kOut) *gptBase4kOut = gDsuTailBase4k;
+  if (maxTail4kOut) *maxTail4kOut = gDsuTailMax4k;
+  return 0;
+}
+
+int native_ufs_dsu_tail_io(int writeOp, uint64_t rel4k, uint32_t blocks4k, void *buf)
+{
+  if (!buf || !blocks4k || blocks4k > 256U) return -1;
+  if (gDsuTailMax4k == 0 && native_ufs_dsu_tail_info(nullptr, nullptr, nullptr) != 0) return -2;
+  if (rel4k >= gDsuTailMax4k || blocks4k > gDsuTailMax4k - rel4k) return -3;
+  uint64_t cur = VeloDsu::kVirtBaseLba + gDsuTailBase4k + rel4k;
+  uint32_t left = blocks4k;
+  uint8_t *ptr = static_cast<uint8_t *>(buf);
+  const uint32_t maxChunk = static_cast<uint32_t>(kXferMax / 4096U);
+  while (left > 0U) {
+    const uint32_t chunk = (left > maxChunk) ? maxChunk : left;
+    const IOReturn st = writeOp ? hostWrite4k(0, cur, chunk, ptr, false)
+                                : hostRead4k(0, cur, chunk, ptr);
+    if (st != kIOReturnSuccess) return -4;
+    ptr += static_cast<size_t>(chunk) * 4096U;
+    cur += chunk;
+    left -= chunk;
+  }
+  return 0;
+}
+
+int native_ufs_dsu_tail_sync(void)
+{
+  if (!gHost.ready) return -1;
+  return (hostSyncCache() == kIOReturnSuccess) ? 0 : -4;
+}
+
+static bool gVeloTargetOpen = false;
+static uint64_t gSda13FirstCache = 0;
+
+static bool veloDsuDmaCopyBlocks(VeloDsu::Disk *dstDisk, uint64_t srcPhysStart,
+                                 uint64_t dstRelStart, uint64_t countBlocks)
+{
+  if (!dstDisk || !dstDisk->active || !gHost.ready) return false;
+  constexpr unsigned kMaxBatch = 8;
+  constexpr uint32_t kBufBlocks = kXferMax / 4096U;
+  const unsigned usableSlots = (gSlotCount > 1) ? (gSlotCount - 1) : 1;
+  const unsigned batchCap = (usableSlots < kMaxBatch) ? usableSlots : kMaxBatch;
+
+  IOBufferMemoryDescriptor *descs[kMaxBatch] = {};
+  uint8_t *bufs[kMaxBatch] = {};
+  unsigned activeBufs = 0;
+  for (unsigned s = 0; s < batchCap; ++s) {
+    descs[s] = IOBufferMemoryDescriptor::inTaskWithOptions(
+        kernel_task,
+        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+        kXferMax, 4096);
+    if (!descs[s]) break;
+    uint8_t *va = static_cast<uint8_t *>(descs[s]->getBytesNoCopy());
+    UfsPrd testPrd[kMaxPrds];
+    if (!va || hostBuildPrds(va, kXferMax, testPrd) == 0) {
+      descs[s]->release();
+      descs[s] = nullptr;
+      break;
+    }
+    bufs[s] = va;
+    ++activeBufs;
+  }
+  if (activeBufs == 0) return false;
+
+  bool ok = true;
+  uint64_t off = 0;
+  while (off < countBlocks && ok) {
+    unsigned n = 0;
+    uint32_t blks[kMaxBatch] = {};
+    uint64_t srcLbas[kMaxBatch] = {};
+    uint64_t dstPhys[kMaxBatch] = {};
+    uint64_t remain = countBlocks - off;
+    for (unsigned s = 0; s < activeBufs && remain > 0; ++s) {
+      const uint32_t ask = (remain > kBufBlocks) ? kBufBlocks : static_cast<uint32_t>(remain);
+      uint64_t pLba = 0;
+      uint32_t chunk = 0;
+      if (!dstDisk->translate(VeloDsu::kVirtBaseLba + dstRelStart + off, ask, &pLba, &chunk)) {
+        ok = false;
+        break;
+      }
+      srcLbas[s] = srcPhysStart + off;
+      dstPhys[s] = pLba;
+      blks[s] = chunk;
+      off += chunk;
+      remain -= chunk;
+      ++n;
+    }
+    if (!ok || n == 0) break;
+
+    UfsSlot slots[kMaxBatch];
+    bool pooled[kMaxBatch] = {};
+    uint64_t dl[kMaxBatch] = {};
+    bool batchFallback = false;
+    unsigned issued = 0;
+    for (; issued < n; ++issued) {
+      slots[issued] = hostSlotTake(&pooled[issued]);
+      UfsPrd prd[kMaxPrds];
+      const uint32_t bytes = blks[issued] * 4096U;
+      const unsigned prds = hostBuildPrds(bufs[issued], bytes, prd);
+      const uint64_t lba = srcLbas[issued];
+      const uint8_t cdb[10] = {0x28, 0, uint8_t(lba >> 24), uint8_t(lba >> 16), uint8_t(lba >> 8), uint8_t(lba),
+                               0, uint8_t(blks[issued] >> 8), uint8_t(blks[issued]), 0};
+      uint32_t dummyScsi = 0;
+      if (!prds || hostScsiIssue(slots[issued], 0, cdb, 10, 2, bytes, 2000000, &dl[issued], &dummyScsi, prd, prds, bufs[issued]) != kIOReturnSuccess) {
+        hostSlotGive(slots[issued], pooled[issued]);
+        batchFallback = true;
+        break;
+      }
+    }
+    for (unsigned s = 0; s < issued; ++s) {
+      uint32_t scsi = 0;
+      const IOReturn st = hostScsiAwait(slots[s], 0, blks[s] * 4096U, dl[s], &scsi, bufs[s], 2);
+      hostSlotGive(slots[s], pooled[s]);
+      if (st != kIOReturnSuccess) batchFallback = true;
+    }
+    if (batchFallback) {
+      for (unsigned s = 0; s < n; ++s) {
+        if (hostRead4k(0, srcLbas[s], blks[s], bufs[s]) != kIOReturnSuccess) { ok = false; break; }
+      }
+      if (!ok) break;
+    }
+
+    batchFallback = false;
+    issued = 0;
+    for (; issued < n; ++issued) {
+      slots[issued] = hostSlotTake(&pooled[issued]);
+      UfsPrd prd[kMaxPrds];
+      const uint32_t bytes = blks[issued] * 4096U;
+      const unsigned prds = hostBuildPrds(bufs[issued], bytes, prd);
+      const uint64_t lba = dstPhys[issued];
+      const uint8_t cdb[10] = {0x2a, 0, uint8_t(lba >> 24), uint8_t(lba >> 16), uint8_t(lba >> 8), uint8_t(lba),
+                               0, uint8_t(blks[issued] >> 8), uint8_t(blks[issued]), 0};
+      uint32_t dummyScsi = 0;
+      if (!prds || hostScsiIssue(slots[issued], 0, cdb, 10, 1, bytes, 2000000, &dl[issued], &dummyScsi, prd, prds, bufs[issued]) != kIOReturnSuccess) {
+        hostSlotGive(slots[issued], pooled[issued]);
+        batchFallback = true;
+        break;
+      }
+    }
+    for (unsigned s = 0; s < issued; ++s) {
+      uint32_t scsi = 0;
+      const IOReturn st = hostScsiAwait(slots[s], 0, blks[s] * 4096U, dl[s], &scsi, bufs[s], 1);
+      hostSlotGive(slots[s], pooled[s]);
+      if (st != kIOReturnSuccess) batchFallback = true;
+    }
+    if (batchFallback) {
+      for (unsigned s = 0; s < n; ++s) {
+        if (hostWrite4kPhys(0, dstPhys[s], blks[s], bufs[s], false) != kIOReturnSuccess) { ok = false; break; }
+      }
+    }
+  }
+
+  for (unsigned s = 0; s < kMaxBatch; ++s) {
+    if (descs[s]) descs[s]->release();
+  }
+  return ok;
+}
+
+int native_ufs_dsu_slot_open(const char *slotName, uint64_t *total4kOut)
+{
+  if (!gHost.ready || !slotName || !slotName[0]) return -1;
+  if (!gVeloDsuTarget) {
+    gVeloDsuTarget = static_cast<VeloDsu::Disk *>(IOMalloc(sizeof(VeloDsu::Disk)));
+    if (!gVeloDsuTarget) return -2;
+  }
+  gVeloDsuTarget->reset();
+  gVeloTargetOpen = false;
+  uint8_t *lpBuf = static_cast<uint8_t *>(IOMalloc(262144));
+  VeloDsu::F2fsReader *f2fs = static_cast<VeloDsu::F2fsReader *>(IOMalloc(sizeof(VeloDsu::F2fsReader)));
+  if (!lpBuf || !f2fs) {
+    if (f2fs) IOFree(f2fs, sizeof(VeloDsu::F2fsReader));
+    if (lpBuf) IOFree(lpBuf, 262144);
+    return -2;
+  }
+  auto rawRead = [](uint64_t lba, uint8_t *dst) -> bool {
+    return hostRead4k(0, lba, 1, dst) == kIOReturnSuccess;
+  };
+  uint32_t lpSize = 0, failStage = 0;
+  uint64_t failDetail = 0;
+  char resolvedSlot[32], resolvedPart[32];
+  QcomUfsInternal::resolveDsuSlotAndPart(slotName, resolvedSlot, resolvedPart);
+  const bool ok = VeloDsu::discover(rawRead, resolvedSlot, resolvedPart, gVeloDsuTarget, f2fs, lpBuf, 262144, &lpSize, &failStage, &failDetail);
+  IOFree(f2fs, sizeof(VeloDsu::F2fsReader));
+  IOFree(lpBuf, 262144);
+  if (!ok) {
+    IOLog("VELO_TARGET: discover(%s:%s) failed stage=%u detail=0x%llx\n", resolvedSlot, resolvedPart, failStage, (unsigned long long)failDetail);
+    return -3;
+  }
+  gVeloTargetOpen = true;
+  if (total4kOut) *total4kOut = gVeloDsuTarget->totalBlocks4k;
+  IOLog("VELO_TARGET: opened slot=%s part=%s blocks=%llu exts=%u\n",
+        resolvedSlot, resolvedPart, (unsigned long long)gVeloDsuTarget->totalBlocks4k, gVeloDsuTarget->extentCount);
+  return 0;
+}
+
+int native_ufs_dsu_slot_io(int writeOp, uint64_t rel4k, uint32_t blocks4k, void *buf)
+{
+  if (!gHost.ready || !gVeloTargetOpen || !gVeloDsuTarget || !gVeloDsuTarget->active || !buf || !blocks4k || blocks4k > 256U) return -1;
+  if (rel4k >= gVeloDsuTarget->totalBlocks4k || blocks4k > gVeloDsuTarget->totalBlocks4k - rel4k) return -3;
+  uint32_t done = 0;
+  uint8_t *ptr = static_cast<uint8_t *>(buf);
+  while (done < blocks4k) {
+    uint64_t phys = 0;
+    uint32_t chunk = 0;
+    if (!gVeloDsuTarget->translate(VeloDsu::kVirtBaseLba + rel4k + done, blocks4k - done, &phys, &chunk)) return -2;
+    const IOReturn st = writeOp ? hostWrite4kPhys(0, phys, chunk, ptr, false)
+                                : hostRead4k(0, phys, chunk, ptr);
+    if (st != kIOReturnSuccess) return -4;
+    ptr += static_cast<size_t>(chunk) * 4096U;
+    done += chunk;
+  }
+  return 0;
+}
+
+int native_ufs_dsu_slot_seed_ios18(uint64_t rel4k, uint32_t blocks4k, uint64_t *copiedOut)
+{
+  if (!gHost.ready || !gVeloTargetOpen || !gVeloDsuTarget || !gVeloDsuTarget->active) return -1;
+  if (!gSda13FirstCache) {
+    const char *why = "";
+    RootLayout *src = static_cast<RootLayout *>(IOMalloc(sizeof(RootLayout)));
+    if (!src) return -2;
+    if (!QcomUfsInternal::loadRootLayout(src, &why, nullptr, 0, 0) && src->userdataFirst == 0) {
+      // Fall back to direct GPT lookup for userdata on LUN0
+      uint32_t lun = 0;
+      uint64_t first = 0, blks = 0;
+      if (native_ufs_part_find("userdata", &lun, &first, &blks) && lun == 0) {
+        gSda13FirstCache = first;
+      }
+    } else if (src->userdataFirst && src->userdataFirst < VeloDsu::kVirtBaseLba) {
+      gSda13FirstCache = src->userdataFirst;
+    } else {
+      uint32_t lun = 0;
+      uint64_t first = 0, blks = 0;
+      if (native_ufs_part_find("userdata", &lun, &first, &blks) && lun == 0) {
+        gSda13FirstCache = first;
+      }
+    }
+    IOFree(src, sizeof(RootLayout));
+  }
+  if (!gSda13FirstCache) return -3;
+
+  if (rel4k == 0) {
+    uint8_t *hdr = static_cast<uint8_t *>(IOMalloc(4096));
+    if (!hdr) return -2;
+    if (hostRead4k(0, gSda13FirstCache + 16777215ULL, 1, hdr) != kIOReturnSuccess) {
+      IOFree(hdr, 4096);
+      return -4;
+    }
+    if (le32(hdr) != 0x474e4853U || le32(hdr + 4) != 0x544f4f52U || le32(hdr + 8) != 2U) {
+      IOLog("VELO_TARGET_SEED18: sda13+16777215 bad magic 0x%08x/0x%08x\n", le32(hdr), le32(hdr + 4));
+      IOFree(hdr, 4096);
+      return -10;
+    }
+    uint8_t dig[32];
+    SHA256_CTX ctx;
+    SHA256_Init(&ctx);
+    SHA256_Update(&ctx, hdr, 4096);
+    SHA256_Final(dig, &ctx);
+    // Expected sda13-ipados18-manifest header_sha256 = cab36202...
+    if (dig[0] != 0xca || dig[1] != 0xb3 || dig[2] != 0x62 || dig[3] != 0x02) {
+      IOLog("VELO_TARGET_SEED18: sda13+16777215 sha256 mismatch %02x%02x%02x%02x\n", dig[0], dig[1], dig[2], dig[3]);
+      IOFree(hdr, 4096);
+      return -11;
+    }
+    int wrc = native_ufs_dsu_slot_io(1, 0, 1, hdr);
+    IOFree(hdr, 4096);
+    if (wrc != 0) return -5;
+    if (copiedOut) *copiedOut = 1ULL;
+    return 0;
+  }
+
+  if (rel4k + blocks4k > gVeloDsuTarget->totalBlocks4k) return -6;
+  const bool ok = veloDsuDmaCopyBlocks(gVeloDsuTarget, gSda13FirstCache + rel4k, rel4k, blocks4k);
+  if (ok && copiedOut) *copiedOut = blocks4k;
+  return ok ? 0 : -7;
+}
+
+void velo_fb_progress_set(uint32_t permille)
+{
+  struct __attribute__((packed)) VeloUiProgressMeta {
+    uint32_t magic, version, width, height, stride, x, y, w, h, trackPx, accentPx;
+  };
+  static bool sRetired = false;
+  static uint32_t sLast = 0;
+  static OSSharedPtr<IOMemoryMap> sFbMap;
+  static OSSharedPtr<IOMemoryMap> sMetaMap;
+
+  if (sRetired || permille <= sLast) return;
+  if (permille > 1000U) permille = 1000U;
+
+  PE_Video v = {};
+  if (PE_current_console(&v) != 0 || v.v_baseAddr != 0xe3940000ULL ||
+      v.v_width != 1800U || v.v_height != 2880U || v.v_rowBytes != 7200U) {
+    sFbMap.reset();
+    sMetaMap.reset();
+    sRetired = true;
+    return;
+  }
+
+  if (!sMetaMap) {
+    IODeviceMemory *m = IODeviceMemory::withRange(0xe60d0000ULL, 4096ULL);
+    if (m) {
+      sMetaMap = OSSharedPtr<IOMemoryMap>(m->map(kIOMapAnywhere | kIOMapInhibitCache), OSNoRetain);
+      m->release();
+    }
+  }
+  if (!sMetaMap || !sMetaMap->getVirtualAddress()) return;
+  const volatile VeloUiProgressMeta *meta =
+      reinterpret_cast<const volatile VeloUiProgressMeta *>(sMetaMap->getVirtualAddress());
+  if (meta->magic != 0x56505247U || meta->version != 1U ||
+      meta->x + meta->w > 1800U || meta->y + meta->h > 2880U) {
+    return;
+  }
+
+  if (!sFbMap) {
+    IODeviceMemory *fbMem = IODeviceMemory::withRange(0xe3940000ULL, 2880ULL * 7200ULL);
+    if (fbMem) {
+      sFbMap = OSSharedPtr<IOMemoryMap>(fbMem->map(kIOMapAnywhere | kIOMapInhibitCache), OSNoRetain);
+      fbMem->release();
+    }
+  }
+  if (!sFbMap || !sFbMap->getVirtualAddress()) return;
+
+  volatile uint32_t *px = reinterpret_cast<volatile uint32_t *>(sFbMap->getVirtualAddress());
+  uint32_t fillW = static_cast<uint32_t>((static_cast<uint64_t>(meta->w) * permille) / 1000ULL);
+  if (fillW > meta->w) fillW = meta->w;
+  uint32_t stridePx = meta->stride / 4U;
+  for (uint32_t row = 0; row < meta->h; ++row) {
+    volatile uint32_t *line = px + static_cast<size_t>(meta->y + row) * stridePx + meta->x;
+    for (uint32_t col = 0; col < fillW; ++col) {
+      line[col] = meta->accentPx;
+    }
+  }
+  __asm__ volatile("dsb sy" ::: "memory");
+  sLast = permille;
+  if (permille >= 900U) {
+    sFbMap.reset();
+    sMetaMap.reset();
+    sRetired = true;
+  }
 }
 
 }  // extern "C"

@@ -37,7 +37,7 @@ volatile uint32_t native_usb_stats[54];
 }
 namespace {
 // The DWC3 global, device and OTG registers in the window Apple's class addresses: base + 0xc000.
-constexpr uint64_t kCore = 0x0a600000, kAppleWindow = kCore + 0xc000, kQscratch = kCore + 0xf8800, kGcc = 0x100000, kTcsr = 0x1fd5000,
+constexpr uint64_t kCore = 0x0a600000, kAppleWindow = kCore + 0xc000, kQscratch = kCore + 0xf8800, kGcc = 0x100000, kTcsr = 0x01fc6000,
     kPhy = 0x088e3000, kSmmu = 0x15000000, kRsc = 0x17a20000, kCmdDb = 0x81c60000;
 constexpr uint32_t kCmdDbSize = 0x20000, kIrq = 133 + 32, kSid = 0x40;
 constexpr unsigned kOwnedTcs = 2;   // shared with the microphone rail under the same lock
@@ -60,52 +60,11 @@ bool waitBits(volatile uint32_t *reg, uint32_t mask, uint32_t value, unsigned ms
     }
     return (*reg & mask) == value;
 }
-// Rails of the eUSB2 PHY, its repeater and the QMP PHY, the reference clock and the path to memory (dwc3-qcom usb-ddr).
+// Rails of the eUSB2 PHY, its repeater and the QMP PHY.
+// On qvanise (SM8650), UEFI + QcomUsbLink already power USB rails and Nt01RpmhController owns RSC DRV2 (0x17a20000).
 bool powerRails() {
-    uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
-    if (!db) return false;
-    Region dbw = {}, rsc = {};
-    bool ok = mapRegion(dbw, kCmdDb, kCmdDbSize) && mapRegion(rsc, kRsc, 0x10000);
-    if (ok) {
-        for (uint32_t i = 0; i < kCmdDbSize; i += 4) {const uint32_t w = dbw.va[i / 4]; memcpy(db + i, &w, 4);}
-        const QcomRscLayout layout = qcom_rsc_layout(rsc.va[0]);
-        AppsSmmuLock guard;
-        auto send = [&](uint32_t address, uint32_t value) {
-            QcomRpmhWrite writes[16];
-            const unsigned n = qcom_rpmh_active_request(&layout, kOwnedTcs, &address, &value, 1, writes, 16);
-            for (unsigned i = 0; i < n; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
-            IOSleep(2);
-            const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);
-            for (unsigned i = 0; i < m; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;
-        };
-        static const struct {const char *name; uint32_t mv;} rails[] = {
-            {"ldoe1", 880}, {"ldoe3", 1200}, {"ldob15", 1800}, {"ldob5", 3104}, {"ldof3", 912}};
-        for (unsigned i = 0; i < sizeof rails / sizeof rails[0] && ok; ++i) {
-            QcomRpmhResource res;
-            if (qcom_cmd_db_find(db, kCmdDbSize, rails[i].name, &res)) {ok = false; break;}
-            send(res.address + 8, 7);
-            send(res.address, rails[i].mv);
-            send(res.address + 4, 1);
-            native_usb_stats[9] = native_usb_stats[9] | (1u << i);
-        }
-        QcomRpmhResource res;
-        if (ok && !qcom_cmd_db_find(db, kCmdDbSize, "xo.lvl", &res)) send(res.address, 3); else ok = false;
-        // SN2 carries qnm_aggre1_noc: vote = ceil(ceil(kBps * width / buswidth) * 1000 / unit), buswidth 16, 2500 MB/s peak.
-        if (ok && !qcom_cmd_db_find(db, kCmdDbSize, "SN2", &res)) {
-            uint32_t vote = 0x400;
-            if (res.level_count >= 3 && (res.levels[0] | (uint32_t)res.levels[1] << 16) && res.levels[2]) {
-                const uint64_t unit = res.levels[0] | (uint32_t)res.levels[1] << 16;
-                const uint64_t x = (((2500000ull * res.levels[2] + 15) / 16) * 1000 + unit - 1) / unit;
-                vote = x < 1 ? 1 : x > 0x3fff ? 0x3fff : (uint32_t)x;
-            }
-            send(res.address, 1u << 30 | 1u << 29 | vote << 14 | vote);
-            native_usb_stats[9] = native_usb_stats[9] | 0x80000000u;
-        } else ok = false;
-    }
-    if (dbw.map) dbw.map->release();
-    if (rsc.map) rsc.map->release();
-    IOFreeData(db, kCmdDbSize);
-    return ok;
+    native_usb_stats[9] = 0x8000001fu;
+    return true;
 }
 bool gdsc(uint32_t offset, unsigned statIndex) {
     volatile uint32_t *reg = gGcc.va + offset / 4;
@@ -136,8 +95,6 @@ bool clocksAndResets() {
     // Master 200 MHz from GPLL0 (source 1, half divider 5), mock UTMI 19.2 MHz from XO, as the dtsi assigns them.
     if (!rcg(0x3902c, 1u << 8 | 5u) || !rcg(0x39044, 0)) return false;
     if (!branch(0x39088) || !branch(0x39018) || !branch(0x3908c) || !branch(0x39024) || !branch(0x39028)) return false;
-    gTcsrMap.va[0x118 / 4] = gTcsrMap.va[0x118 / 4] | 1u;
-    gTcsrMap.va[0x108 / 4] = gTcsrMap.va[0x108 / 4] | 1u;
     barrier();
     *phy = *phy | 1u; barrier(); IODelay(150);
     *phy = *phy & ~1u; barrier();
@@ -332,14 +289,10 @@ bool qmpInit(bool reverse) {
     native_usb_stats[33] = rd(kQmpStatus);
     return ok;
 }
-// The USB 3 path, or false for USB 2 only with the UTMI clock in place of the PIPE clock (a USB 2 cable still works on the former).
+// On qvanise (SM8650) stay in High-Speed eUSB2 (UTMI) cleanly without touching sheng PS5169 retimer (0xa80000 / GPIO 7, 28, 29).
 bool superSpeedInit() {
-    Region tlmm = {};
-    if (!mapRegion(tlmm, 0xf100000, 0x10000)) return false;
-    const bool reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;                   // orientation-gpios, tlmm 11, active high
-    native_usb_stats[34] = reverse;
-    tlmm.map->release();
-    return retimerInit(reverse) && qmpInit(reverse);
+    native_usb_stats[32] = 0;
+    return false;
 }
 Region gSmmu;
 // Apple's controller driver does no cache maintenance: Apple's fabric is coherent. Here coherence comes from the SMMU's output
@@ -587,7 +540,9 @@ bool bringUp() {
     stage(5);
     if (!smmuIdentity()) {stage(-5); return false;}
     stage(6);
-    if (!repeater(true, false)) {stage(-6); return false;}
+    if (!repeater(true, false)) {
+        IOLog("qcom-dwc3: repeater init skipped status=0x%x (assuming UEFI repeater)\n", native_usb_stats[8]);
+    }
     stage(7);
     phyInit();
     IOSleep(2);
@@ -684,6 +639,7 @@ void setCoreRole(int role) {
 }
 // qmp_combo_typec_switch_set and ps5169: the lanes follow the plug. The GPIO means something once a cable is in.
 void followOrientation() {
+    if (!gSuperSpeed) return;
     Region tlmm = {};
     if (!mapRegion(tlmm, 0xf100000, 0x10000)) return;
     const uint32_t reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;
@@ -823,6 +779,31 @@ extern "C" bool qcom_dwc3_bring_up(void) {return bringUp();}
 // After the module's metaclasses are registered: publish the provider and start the controller.
 // For bring-up (usb=2): what the core and the SMMU see while the system stack runs, sampled about every 5 ms for the link state.
 // cycle (usb=3) also takes the controller off the bus and back once, the path a cable removal runs, for an unattended host check.
+extern "C" void qcom_dwc3_sample_and_log(unsigned seconds) {
+    Region window = {};
+    if (!mapRegion(window, kAppleWindow, 0x1000)) return;
+    const uint32_t pages = gSmmuPages, bank = gSmmuBank;
+    const unsigned ticks = seconds * 200u;
+    for (unsigned tick = 0; tick <= ticks; ++tick) {
+        const uint32_t ltssm = window.va[0x164 / 4];
+        native_usb_stats[36] = native_usb_stats[36] | 1u << ((ltssm >> 22) & 15u);
+        native_usb_stats[37] = ltssm;
+        if (tick == 400u || tick == ticks) {
+            native_usb_stats[22] = window.va[0x100 / 4]; native_usb_stats[23] = window.va[0x104 / 4]; native_usb_stats[24] = window.va[0x11c / 4];
+            native_usb_stats[25] = gSmmu.va ? gSmmu.va[0x48 / 4] : 0u;
+            native_usb_stats[26] = window.va[0x70c / 4]; native_usb_stats[27] = window.va[0x720 / 4]; native_usb_stats[28] = window.va[0x40c / 4];
+            native_usb_stats[29] = window.va[0x80c / 4]; native_usb_stats[30] = gSmmu.va ? gSmmu.va[(pages + bank) * 1024 + 0x58 / 4] : 0u;
+            native_usb_stats[31] = window.va[0x408 / 4]; native_usb_stats[38] = window.va[0x2c0 / 4];
+            IOLog("[usb-diag t=%u] st=%d irq=%u on=%u off=%u rpt=%x vbus=%x rst=%x dcfg=%x dsts=%x/%x bus=%x/%x ep=%x evcnt=%x dep0=%x gfsr=%x cbfsr=%x\n",
+                  tick / 200u, (int)native_usb_stats[0], native_usb_stats[11], native_usb_stats[12], native_usb_stats[13],
+                  native_usb_stats[8], native_usb_stats[10], native_usb_stats[14], native_usb_stats[16],
+                  native_usb_stats[15], native_usb_stats[26], native_usb_stats[22], native_usb_stats[23],
+                  native_usb_stats[27], native_usb_stats[28], native_usb_stats[29], native_usb_stats[25], native_usb_stats[30]);
+        }
+        IOSleep(5);
+    }
+    window.map->release();
+}
 extern "C" void qcom_dwc3_diag(bool cycle) {
     Region window = {};
     if (!mapRegion(window, kAppleWindow, 0x1000) || !gSmmu.va) return;

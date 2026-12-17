@@ -17,6 +17,7 @@ KIT_ROOT = Path("../nt01-kit")
 sys.path.insert(0, str(KIT_ROOT))
 
 from kit.adt import inspect_adt_bytes  # noqa: E402
+from kit.bootargs_codec import encode_boot_args  # noqa: E402
 from kit.store import materialize_blobs, verify_manifest  # noqa: E402
 
 ROOT = Path(".")
@@ -260,6 +261,7 @@ def main() -> None:
     ap.add_argument("--gpuaddon", type=Path, default=None)
     ap.add_argument("--adt-product-perf", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--adt-astc", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--compress-boot-args", action="store_true")
     args = ap.parse_args()
 
     out = args.out.resolve()
@@ -341,8 +343,12 @@ def main() -> None:
     else:
         (payload_dir / "kernel.macho.gpuaddon").write_bytes(struct.pack("<8sIIQ", b"NGPUADD2", 0, 0, 24))
 
-    if len(args.boot_args.encode("ascii")) >= 1024:
-        raise SystemExit(f"boot-args too long ({len(args.boot_args)} bytes)")
+    wire_boot_args = args.boot_args
+    if args.compress_boot_args:
+        wire_boot_args = encode_boot_args(args.boot_args)
+        print(f"[boot-args] compressed plain={len(args.boot_args)} wire={len(wire_boot_args)}")
+    if len(wire_boot_args.encode("ascii")) >= 1024:
+        raise SystemExit(f"boot-args too long ({len(wire_boot_args)} bytes)")
     toml_path = out / "unixnu.toml"
     toml_path.write_text(
         "version = 1\n"
@@ -356,7 +362,7 @@ def main() -> None:
         'title = "qvanise iPadOS 18.6.2 (22G100) Phase 3A v2"\n'
         'type = "xnu"\n'
         'path = "Payloads/kernel.macho"\n'
-        f'args = "{args.boot_args}"\n'
+        f'args = "{wire_boot_args}"\n'
         "[[entry]]\n"
         'id = "reset"\n'
         'title = "Restart"\n'

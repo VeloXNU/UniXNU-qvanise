@@ -157,10 +157,10 @@ def main() -> None:
         subprocess.run([lzfse_bin, "-decode", "-i", str(lzfse_in), "-o", str(fat_out)], check=True)
     else:
         # Decode via Mac compression_tool over SSH
-        subprocess.run(["scp", "-q", str(lzfse_in), "user@mac-build-host:/tmp/kc18.lzfse"], check=True)
-        subprocess.run(["ssh", "user@mac-build-host", "/usr/bin/compression_tool -decode -a lzfse -i /tmp/kc18.lzfse -o /tmp/kc18.fat"], check=True)
-        subprocess.run(["scp", "-q", "user@mac-build-host:/tmp/kc18.fat", str(fat_out)], check=True)
-        subprocess.run(["ssh", "user@mac-build-host", "rm -f /tmp/kc18.lzfse /tmp/kc18.fat"], check=True)
+        subprocess.run(["scp", "-q", str(lzfse_in), "jlw@m3-max.local:/tmp/kc18.lzfse"], check=True)
+        subprocess.run(["ssh", "jlw@m3-max.local", "/usr/bin/compression_tool -decode -a lzfse -i /tmp/kc18.lzfse -o /tmp/kc18.fat"], check=True)
+        subprocess.run(["scp", "-q", "jlw@m3-max.local:/tmp/kc18.fat", str(fat_out)], check=True)
+        subprocess.run(["ssh", "jlw@m3-max.local", "rm -f /tmp/kc18.lzfse /tmp/kc18.fat"], check=True)
 
     fat = fat_out.read_bytes()
     if fat[:4] == b"\xca\xfe\xba\xbe":

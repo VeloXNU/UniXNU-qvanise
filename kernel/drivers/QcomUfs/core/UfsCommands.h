@@ -492,6 +492,21 @@ static unsigned hostBuildPrds (const void *buffer, uint64_t bytes, UfsPrd *prd)
 // qualifies for zero copy, else commands of up to kDataMax through the slot's data area.
 static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst, bool allowDirect = true)
 {
+#ifdef VELO_DSU_ENABLED
+  if (lun == 0 && lba >= 0x80000000ULL) {
+    if (!gHost.ready || !dst || !blocks) return kIOReturnBadArgument;
+    uint32_t done = 0;
+    while (done < blocks) {
+      uint64_t phys = 0;
+      uint32_t chunk = 0;
+      if (!veloDsuTranslate (lba + done, blocks - done, &phys, &chunk)) return kIOReturnBadArgument;
+      IOReturn st = hostRead4k (0, phys, chunk, static_cast<uint8_t *> (dst) + uint64_t (done) * 4096, allowDirect);
+      if (st != kIOReturnSuccess) return st;
+      done += chunk;
+    }
+    return kIOReturnSuccess;
+  }
+#endif
   if (!gHost.ready || !dst || !blocks || lba > 0xffffffffULL - (blocks - 1)) {
     return kIOReturnBadArgument;
   }
@@ -536,8 +551,21 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
 // The only place this driver writes. At most two windows of 4096-byte LBAs on LUN 0 (the Data store and the diagnostic log),
 // each opened once by its integration after it has proved that the window lies inside the userdata partition and clear of the
 // root image; every write is checked against them again here, so nothing outside them can be written even if a caller is wrong.
-static bool gStoreOpen = false, gLogOpen = false;
+static bool gStoreOpen = false, gLogOpen = false, gDsuTailOpen = false;
 static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0;
+static uint64_t gDsuTailFirst = 0, gDsuTailBlocks = 0;
+
+static bool hostDsuTailOpen (uint64_t first, uint64_t blocks)
+{
+  if (!blocks || first < 0x80000000ULL || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+  if (gStoreOpen && first < gStoreFirst + gStoreBlocks && gStoreFirst < first + blocks) return false;
+  if (gLogOpen && first < gLogFirst + gLogBlocks && gLogFirst < first + blocks) return false;
+  if (gDsuTailOpen) return (gDsuTailFirst == first && gDsuTailBlocks == blocks);
+  gDsuTailFirst = first;
+  gDsuTailBlocks = blocks;
+  gDsuTailOpen = true;
+  return true;
+}
 
 static bool hostLogOpen (uint64_t first, uint64_t blocks)
 {
@@ -552,6 +580,7 @@ static bool hostLogOpen (uint64_t first, uint64_t blocks)
 static bool hostInWindow (uint64_t lba, uint32_t blocks)
 {
   if (gStoreOpen && lba >= gStoreFirst && lba - gStoreFirst < gStoreBlocks && blocks <= gStoreBlocks - (lba - gStoreFirst)) return true;
+  if (gDsuTailOpen && lba >= gDsuTailFirst && lba - gDsuTailFirst < gDsuTailBlocks && blocks <= gDsuTailBlocks - (lba - gDsuTailFirst)) return true;
   return gLogOpen && lba >= gLogFirst && lba - gLogFirst < gLogBlocks && blocks <= gLogBlocks - (lba - gLogFirst);
 }
 
@@ -565,10 +594,9 @@ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
   return true;
 }
 
-// WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
-static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false, bool allowDirect = true)
+static IOReturn hostWrite4kPhys (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false, bool allowDirect = true)
 {
-  if (!gHost.ready || !src || !blocks || blocks > kXferMax / 4096 || lun != 0 || !hostInWindow (lba, blocks)) {
+  if (!gHost.ready || !src || !blocks || blocks > kXferMax / 4096 || lun != 0 || lba > 0xffffffffULL - (blocks - 1)) {
     return kIOReturnBadArgument;
   }
   UfsPrd prd[kMaxPrds];
@@ -576,7 +604,7 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
   if (!prds && blocks > kDataMax / 4096) {
     for (uint32_t done = 0; done < blocks; done += kDataMax / 4096) {
       const uint32_t chunk = blocks - done > kDataMax / 4096 ? kDataMax / 4096 : blocks - done;
-      IOReturn status = hostWrite4k (lun, lba + done, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua, allowDirect);
+      IOReturn status = hostWrite4kPhys (lun, lba + done, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua, allowDirect);
       if (status != kIOReturnSuccess) return status;
     }
     return kIOReturnSuccess;
@@ -598,10 +626,36 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
   return status;
 }
 
+// WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
+static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false, bool allowDirect = true)
+{
+#ifdef VELO_DSU_ENABLED
+  if (lun == 0 && lba >= 0x80000000ULL) {
+    if (!gHost.ready || !src || !blocks || blocks > kXferMax / 4096 || (!gVeloDsuSeeding && !hostInWindow (lba, blocks))) {
+      return kIOReturnBadArgument;
+    }
+    uint32_t done = 0;
+    while (done < blocks) {
+      uint64_t phys = 0;
+      uint32_t chunk = 0;
+      if (!veloDsuTranslate (lba + done, blocks - done, &phys, &chunk)) return kIOReturnBadArgument;
+      IOReturn st = hostWrite4kPhys (0, phys, chunk, static_cast<const uint8_t *> (src) + uint64_t (done) * 4096, fua, allowDirect);
+      if (st != kIOReturnSuccess) return st;
+      done += chunk;
+    }
+    return kIOReturnSuccess;
+  }
+#endif
+  if (!gHost.ready || !src || !blocks || blocks > kXferMax / 4096 || lun != 0 || !hostInWindow (lba, blocks)) {
+    return kIOReturnBadArgument;
+  }
+  return hostWrite4kPhys (lun, lba, blocks, src, fua, allowDirect);
+}
+
 // SYNCHRONIZE CACHE(10) for the whole LUN: every write that completed before this call is on the medium when it returns.
 static IOReturn hostSyncCache (void)
 {
-  if (!gHost.ready || (!gStoreOpen && !gLogOpen)) return kIOReturnNotReady;
+  if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gDsuTailOpen)) return kIOReturnNotReady;
   bool pooled;
   const UfsSlot slot = hostSlotTake (&pooled);
   uint8_t cdb[10] = { 0x35 };

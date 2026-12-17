@@ -5,10 +5,10 @@
 | **Device / SoC / GPU** | nubia Pad Pro (`qvanise`) · Qualcomm Snapdragon 8 Gen 3 (`SM8650`) · Adreno 750 (`0x43051401`) |
 | **Target OS & Kernel** | **`iPadOS 18.6.2` (`22G100`, Darwin `24.6.0`, `xnu-11417.140.69`, `arm64e`)** |
 | **GPU Stack** | [**`metal2adreno`**](https://github.com/VeloXNU/metal2adreno) (`ABI 11`, DPU 9.2 UBWC 4.0 direct scanout, XProc UBWC `0x7104`, GMU 4-RB FINEGRAIN HW preemption) |
-| **Verification Run** | `v2-p124-rev46-warm2` (`0x6bac40c1`, `2026-12-12`) |
-| **Headline Performance** | **`120.0 FPS` peak (`CC_DRAG`, `0` drops, `low1=119.7 FPS`)** · **`116.0 FPS` active** · **`105.4 FPS` overall** (`45.80 s`, `7,081` swaps) |
+| **Verification Runs** | `v2-p124-rev46-warm2` (`0x6bac40c1`, `2026-12-12`) · **`0x6ba18009` (64 GiB DSU Zero-Drop 120Hz, `2026-12-15`)** |
+| **Headline Performance** | **`120.0 FPS` peak (`CC_DRAG`, `0` drops, `low1=119.7 FPS`)** · **`119.9–120.0` warm across `CC_DRAG`/`NOTIF_DRAG`/`SPOTLIGHT_PULL` with `0` warm drops (`0x6ba18009`)** · `0` SpringBoard crashes |
 | **GMU HW Preemption** | **`100.0%` (`896 / 896`)** realtime compositor wins (`BOOT_UNLOCK` `96/96`, `NOTIF_DRAG` `800/800`) |
-| **SMMU / Timeout Stability** | `to_total = 0` · `fsr_fault_beats = 0` (`fsr_final = 0x400`) · *(Note: `err_total = 1` in active tuning; QuartzCore `M2A_BB_QUIRK prof=none`)* |
+| **SMMU / Timeout Stability** | `to_total = 0` · `fsr_fault_beats = 0` (`fsr_final = 0x400`) · *(QuartzCore `M2A_BB_QUIRK prof=none`)* |
 
 ---
 
@@ -45,4 +45,19 @@ Without rewriting or forking the GPU renderer, the exact same pure-C11 **`metal2
 - **Physical Memory (>4 GiB)**: `QcomMemorySetup: adopted 8067 MiB (3 runs, 0 x 2M L2 blocks, 2065392 x 4K pages), refused 0 MiB, probe_us=557503, hw.memsize=14211 MiB`
 - **Display & GPU**: `NT01_DPU_MDSS_UBWC dec=0x40030001` · `NT01_GMU_PREEMPT val=0x5 ok=1 hdr=0xb1040b err=0x0` · `M2A_XPROC_UBWC hits=5000 imp=14` · `NT01_DPU_IRQ b=10 cnt=18283 emp=0 storm=0 dir=8830`
 - **Buttons / Dual Hall & USB 3-Log**: `NT01_BUTTONS ready st=3 ... tlmm_rc=0/0/0`, `QcomUsbLink` (`A.qul_fw_log`, `A.usb_log_captured`), Guard Watchdog `30s / 45s` (`A.guard_nt01`).
-- **Active Tuning Status**: `err_total = 1` observed in `0x6bac40c1` (actively being tuned; zero timeouts and zero SMMU fault beats).
+- **Active Tuning Status**: `err_total = 1` observed in `0x6bac40c1` (resolved in follow-up DSU/sched tuning in `0x6ba18009`).
+
+---
+
+## 4. 64 GiB `VELOROOT` DSU Zero-Drop 120Hz Verification (`0x6ba18009`, `2026-12-15`)
+
+Booting `iPadOS 18.6.2 (22G100)` via `VeloBoot` on the **64 GiB `VELOROOT` DSU (`16,777,216` 4K blocks, `472` extents, `mVeloDisks[]`)** eliminated cold-swap background jitter and achieved **zero warm dropped frames** across primary interactive gestures (`0` SpringBoard crashes, `0` kernel panics):
+
+| Scene (`0x6ba18009`) | Warm AFPS | Warm Drops (`warm_n`) | Warm Max Frame | `low1_fps` | Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`CC_DRAG`** | **`120.0`** | **`0`** | **`8.348 ms`** | — | Pure locked 120Hz cadence (`8.33 ms` period) |
+| **`NOTIF_DRAG`** | **`119.9`** | **`0`** | — | **`95.8`** | `srv_bg = 0/0` (zero background server stalls) |
+| **`SPOTLIGHT_PULL`** | **`119.9`** | **`0`** | — | `59.9` | Zero dropped warm frames |
+| **`BOOT_UNLOCK`** | **`119.3–119.9`** (`afps`) | — | — | `59.9–79.9` | Clean cold-to-warm transition |
+
+> Raw iPadOS 18.6.2 report exported in [`os/ipados-18.6.2-22G100/reports/ios18-120hz-zero-drop-report.md`](../os/ipados-18.6.2-22G100/reports/ios18-120hz-zero-drop-report.md).
